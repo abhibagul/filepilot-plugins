@@ -1,5 +1,7 @@
 // Check registry.json: every entry must download, match its SHA-256 and
 // contain a manifest.json with the same id. Usage: node scripts/validate-registry.mjs
+// With --local, first-party entries are checked against the zips in dist/ that
+// scripts/build-plugins.mjs made, before they are uploaded to a release.
 // Needs Node 18+ (fetch) and the `unzip` command.
 import { readFile, writeFile, mkdtemp, readdir, stat, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -7,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+const local = process.argv.includes('--local');
 const ID = /^[A-Za-z0-9._-]{1,128}$/;
 const registry = JSON.parse(await readFile(new URL('../registry.json', import.meta.url), 'utf8'));
 if (!Array.isArray(registry.plugins)) throw new Error('registry.json needs a "plugins" list');
@@ -27,9 +30,15 @@ for (const p of registry.plugins) {
   if (!/^https:\/\//.test(p.download ?? '')) { fail(id, 'download must be an https:// URL'); continue; }
   if (!/^[0-9a-f]{64}$/i.test(p.sha256 ?? '')) { fail(id, 'sha256 must be 64 hex characters'); continue; }
 
-  const res = await fetch(p.download, { redirect: 'follow' });
-  if (!res.ok) { fail(id, `download answered ${res.status}`); continue; }
-  const bytes = Buffer.from(await res.arrayBuffer());
+  let bytes;
+  const built = new URL(`../dist/${p.id}-${p.version}.zip`, import.meta.url);
+  if (local && (await stat(built).catch(() => null))) {
+    bytes = await readFile(built);
+  } else {
+    const res = await fetch(p.download, { redirect: 'follow' });
+    if (!res.ok) { fail(id, `download answered ${res.status}`); continue; }
+    bytes = Buffer.from(await res.arrayBuffer());
+  }
   if (bytes.length > 25 * 1024 * 1024) { fail(id, 'zip is larger than 25 MB'); continue; }
   const hash = createHash('sha256').update(bytes).digest('hex');
   if (hash.toLowerCase() !== p.sha256.toLowerCase()) { fail(id, `sha256 is ${hash}`); continue; }

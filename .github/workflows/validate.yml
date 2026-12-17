@@ -2,15 +2,26 @@ name: validate
 
 on:
   pull_request:
-    paths: ['registry.json']
+    paths: ['registry.json', 'plugins/**', 'scripts/**']
   push:
     branches: [main]
-    paths: ['registry.json']
+    paths: ['registry.json', 'plugins/**', 'scripts/**']
 
 permissions:
   contents: read
 
 jobs:
+  test-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test scripts/test-plugins.mjs
+      # The zips must build to exactly the files the catalogue names.
+      - run: node scripts/build-plugins.mjs && git diff --exit-code registry.json
+
   validate:
     runs-on: ubuntu-latest
     steps:

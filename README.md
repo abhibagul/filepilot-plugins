@@ -7,9 +7,31 @@ Users can also point Settings at another catalogue URL, for example a private on
 ```
 filepilot-plugins/
 ├── registry.json                     ← the catalogue FilePilot reads
+├── plugins/                          ← FilePilot's own plugins (see below)
+├── scripts/build-plugins.mjs         ← zips plugins/ into dist/ and updates their entries
+├── scripts/test-plugins.mjs          ← tests of the plugins in plugins/
 ├── scripts/validate-registry.mjs     ← checks every entry
-└── .github/workflows/validate.yml    ← runs the check on each pull request
+└── .github/workflows/validate.yml    ← runs the tests and the check on each pull request
 ```
+
+## FilePilot's own plugins
+
+| Folder | Plugin | Asks for | Adds |
+|---|---|---|---|
+| `plugins/cloudflare` | Cloudflare cache purge | internet | Workflow step "Clear Cloudflare cache"; right-click "Clear from Cloudflare cache" |
+| `plugins/chat-notify` | Slack, Teams and Discord messages | internet | Workflow steps that post to each service |
+| `plugins/image-tools` | Image tools | read and write files | Resize/convert workflow step; right-click web copies, WebP copies and thumbnails |
+| `plugins/wordpress` | WordPress helper | SSH commands | Database backup, maintenance mode and cache steps; right-click status and cache on `wp-config.php` |
+
+Each folder has a README for users. To change one:
+
+```sh
+node --test scripts/test-plugins.mjs      # the plugins' tests
+node scripts/build-plugins.mjs            # dist/<id>-<version>.zip and their registry entries
+node scripts/validate-registry.mjs --local  # check the entries against dist/ before release
+```
+
+Raise `version` in the plugin's `manifest.json` for every change. Then publish a GitHub release named `<folder>-v<version>` (for example `cloudflare-v1.0.1`) with the zip from `dist/` attached, and merge the registry change after the release exists, because FilePilot and the `validate` check download from the release.
 
 FilePilot reads `https://raw.githubusercontent.com/abhibagul/filepilot-plugins/main/registry.json`.
 
@@ -31,6 +53,7 @@ FilePilot reads `https://raw.githubusercontent.com/abhibagul/filepilot-plugins/m
       "tags": ["cloud", "panel"],
       "min_app_version": "0.1.2",
       "permissions": ["network"],
+      "adds": ["Workflow step “Apply lifecycle rules”"],
       "verified": false
     }
   ]
@@ -45,7 +68,8 @@ FilePilot reads `https://raw.githubusercontent.com/abhibagul/filepilot-plugins/m
 | `sha256` | yes | SHA-256 of that zip. FilePilot refuses to install a download that does not match. |
 | `description`, `author`, `homepage`, `tags` | no | Shown in the catalogue; `homepage` gets a "Source" link. |
 | `min_app_version` | no | Older FilePilot versions show the plugin but do not install it. |
-| `permissions` | no | Must list every entry of `permissions` in the plugin's `manifest.json` (today only `"network"`). Shown to the user before installing; a download asking for more is refused. |
+| `permissions` | no | Must list every entry of `permissions` in the plugin's `manifest.json`: `"network"`, `"files:read"`, `"files:write"` or `"ssh"`. Shown to the user before installing; a download asking for more is refused. |
+| `adds` | no | Short lines saying what the plugin adds to FilePilot, shown on its store page. `build-plugins.mjs` writes them from the manifest. |
 | `verified` | no | Set by maintainers only, after reviewing the code of that exact version. |
 
 Entries without a valid `id`, `name`, https `download` or 64-character `sha256` are ignored by FilePilot.
@@ -63,12 +87,15 @@ Before installing, FilePilot tells the user whether the plugin was reviewed and 
 
 ## What a plugin can do
 
-Each plugin runs in its own isolated worker. It has no access to the FilePilot window, saved connections, passwords, other plugins or local files. It can only:
+Each plugin runs in its own isolated worker. It has no access to the FilePilot window, saved connections, passwords or other plugins. It can only:
 
 - add the connection type its manifest declares (`protocol`), and see the files the user opens through it;
 - add the panels its manifest declares (`panels`); their HTML is cleaned of scripts, frames and forms before it is shown;
+- add the workflow steps, right-click commands and previews its manifest declares (`contributes`);
 - keep its own settings and show notifications;
-- connect to the internet, only with the `"network"` permission.
+- connect to public internet addresses, only with `"network"` (never to this computer or the local network);
+- read the files the user chose for a command or step, only with `"files:read"`, and write next to them, only with `"files:write"`;
+- run commands over SSH on the server a command or step was used on, only with `"ssh"`, after the user agrees once for that server. FilePilot asks again before every change on a server marked as production.
 
 ## Publishing a plugin (for authors)
 

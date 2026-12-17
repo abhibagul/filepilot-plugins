@@ -1,0 +1,118 @@
+{
+  "id": "com.filepilot.image-tools",
+  "name": "Image tools",
+  "version": "1.0.0",
+  "description": "Make smaller copies of images, convert them to WebP or JPEG, and make thumbnails: from the right-click menu or in workflows. The originals are never changed.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/image-tools",
+  "entry": "index.js",
+  "permissions": [
+    "files:read",
+    "files:write"
+  ],
+  "contributes": {
+    "steps": [
+      {
+        "id": "resize",
+        "title": "Resize an image",
+        "description": "Saves a smaller (or converted) copy of an image next to it. Inside “For each file” it works on each image found.",
+        "group": "Files",
+        "icon": "FileArchive",
+        "summary": "Resize {file} to fit {width}×{height} ({format})",
+        "fields": [
+          {
+            "key": "file",
+            "label": "Image",
+            "type": "location",
+            "pick": "file"
+          },
+          {
+            "key": "width",
+            "label": "Fit in width (pixels)",
+            "type": "number",
+            "default": 1600,
+            "required": true
+          },
+          {
+            "key": "height",
+            "label": "Fit in height (pixels)",
+            "type": "number",
+            "default": 1600,
+            "required": true
+          },
+          {
+            "key": "format",
+            "label": "Save as",
+            "type": "select",
+            "default": "webp",
+            "options": [
+              {
+                "value": "keep",
+                "label": "Same kind as the original"
+              },
+              {
+                "value": "webp",
+                "label": "WebP (smallest)"
+              },
+              {
+                "value": "jpeg",
+                "label": "JPEG"
+              },
+              {
+                "value": "png",
+                "label": "PNG"
+              }
+            ]
+          },
+          {
+            "key": "quality",
+            "label": "Quality (1–100)",
+            "type": "number",
+            "default": 82
+          },
+          {
+            "key": "suffix",
+            "label": "Add to the name",
+            "type": "text",
+            "default": "-small",
+            "help": "photo.jpg becomes photo-small.webp"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "web-copies",
+        "title": "Make web-sized copies",
+        "where": [
+          "file-menu",
+          "palette"
+        ],
+        "files": "*.jpg, *.jpeg, *.png, *.webp, *.bmp, *.gif"
+      },
+      {
+        "id": "to-webp",
+        "title": "Convert to WebP",
+        "where": [
+          "file-menu",
+          "palette"
+        ],
+        "files": "*.jpg, *.jpeg, *.png, *.bmp, *.gif"
+      },
+      {
+        "id": "thumbnails",
+        "title": "Make thumbnails",
+        "where": [
+          "file-menu",
+          "palette"
+        ],
+        "files": "*.jpg, *.jpeg, *.png, *.webp, *.bmp, *.gif"
+      }
+    ]
+  },
+  "tags": [
+    "images",
+    "workflow-steps"
+  ],
+  "min_app_version": "0.4.0"
+}

@@ -1,0 +1,145 @@
+{
+  "id": "com.filepilot.wordpress",
+  "name": "WordPress helper",
+  "version": "1.0.0",
+  "description": "Back up the database, switch maintenance mode, clear caches and check for updates of WordPress sites over SSH, with WP-CLI.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/wordpress",
+  "entry": "index.js",
+  "permissions": [
+    "ssh"
+  ],
+  "contributes": {
+    "steps": [
+      {
+        "id": "db-backup",
+        "title": "WordPress: back up the database",
+        "description": "Exports the WordPress database to a .sql file on the server (wp db export). Copy it home with a Copy step after it.",
+        "group": "Server",
+        "icon": "FileArchive",
+        "summary": "Export the WordPress database on {server} to {file}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server (SFTP)",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "folder",
+            "label": "WordPress folder",
+            "type": "text",
+            "default": "/var/www/html"
+          },
+          {
+            "key": "file",
+            "label": "Save it as",
+            "type": "text",
+            "default": "/tmp/wordpress-{date}.sql"
+          }
+        ]
+      },
+      {
+        "id": "maintenance",
+        "title": "WordPress: maintenance mode",
+        "description": "Shows visitors a “briefly unavailable” page while you update the site, or turns it off again.",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "summary": "Maintenance mode {mode} on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server (SFTP)",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "folder",
+            "label": "WordPress folder",
+            "type": "text",
+            "default": "/var/www/html"
+          },
+          {
+            "key": "mode",
+            "label": "Maintenance mode",
+            "type": "select",
+            "default": "on",
+            "options": [
+              {
+                "value": "on",
+                "label": "On"
+              },
+              {
+                "value": "off",
+                "label": "Off"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "clear-cache",
+        "title": "WordPress: clear caches",
+        "description": "Clears the object cache and transients and flushes rewrite rules.",
+        "group": "Server",
+        "icon": "RefreshCcw",
+        "summary": "Clear WordPress caches on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server (SFTP)",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "folder",
+            "label": "WordPress folder",
+            "type": "text",
+            "default": "/var/www/html"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "status",
+        "title": "WordPress: version and updates",
+        "where": [
+          "file-menu"
+        ],
+        "files": "wp-config.php"
+      },
+      {
+        "id": "clear-cache",
+        "title": "WordPress: clear caches",
+        "where": [
+          "file-menu"
+        ],
+        "files": "wp-config.php"
+      },
+      {
+        "id": "maintenance-on",
+        "title": "WordPress: maintenance mode on",
+        "where": [
+          "file-menu"
+        ],
+        "files": "wp-config.php"
+      },
+      {
+        "id": "maintenance-off",
+        "title": "WordPress: maintenance mode off",
+        "where": [
+          "file-menu"
+        ],
+        "files": "wp-config.php"
+      }
+    ]
+  },
+  "tags": [
+    "websites",
+    "wordpress",
+    "ssh",
+    "workflow-steps"
+  ],
+  "min_app_version": "0.4.0"
+}

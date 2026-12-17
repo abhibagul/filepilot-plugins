@@ -1,4 +1,109 @@
 {
   "schema": 1,
-  "plugins": []
+  "plugins": [
+    {
+      "id": "com.filepilot.cloudflare",
+      "name": "Cloudflare",
+      "version": "1.0.0",
+      "description": "Clear Cloudflare's cache after you upload: as a workflow step, or from the right-click menu of files.",
+      "author": "FilePilot",
+      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/cloudflare",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/cloudflare-v1.0.0/com.filepilot.cloudflare-1.0.0.zip",
+      "sha256": "dcc0edbac0efb085cfe39e9b7e91970ba7b7bd4e0574dbfb6ddb2043d11dbed0",
+      "tags": [
+        "websites",
+        "cdn",
+        "workflow-steps"
+      ],
+      "min_app_version": "0.4.0",
+      "permissions": [
+        "network"
+      ],
+      "adds": [
+        "Workflow step “Clear Cloudflare cache”",
+        "“Clear Cloudflare cache for these files” in the right-click menu"
+      ],
+      "verified": true
+    },
+    {
+      "id": "com.filepilot.image-tools",
+      "name": "Image tools",
+      "version": "1.0.0",
+      "description": "Make smaller copies of images, convert them to WebP or JPEG, and make thumbnails: from the right-click menu or in workflows. The originals are never changed.",
+      "author": "FilePilot",
+      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/image-tools",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/image-tools-v1.0.0/com.filepilot.image-tools-1.0.0.zip",
+      "sha256": "16089f909bacbda285a3272e8cb6a1959ae8293ac1a165e88794030d330835ed",
+      "tags": [
+        "images",
+        "workflow-steps"
+      ],
+      "min_app_version": "0.4.0",
+      "permissions": [
+        "files:read",
+        "files:write"
+      ],
+      "adds": [
+        "Workflow step “Resize an image”",
+        "“Make web-sized copies” in the right-click menu",
+        "“Convert to WebP” in the right-click menu",
+        "“Make thumbnails” in the right-click menu"
+      ],
+      "verified": true
+    },
+    {
+      "id": "com.filepilot.chat",
+      "name": "Slack, Teams and Discord",
+      "version": "1.0.0",
+      "description": "Post well-formatted messages to Slack, Microsoft Teams and Discord from your workflows: a title, the message, and a colour for how it went.",
+      "author": "FilePilot",
+      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/chat-notify",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/chat-notify-v1.0.0/com.filepilot.chat-1.0.0.zip",
+      "sha256": "7962822c799c5a660cb49cb67e75d1908077e8d1abf1972abc394b595fbe25a5",
+      "tags": [
+        "notifications",
+        "workflow-steps"
+      ],
+      "min_app_version": "0.4.0",
+      "permissions": [
+        "network"
+      ],
+      "adds": [
+        "Workflow step “Post to Slack”",
+        "Workflow step “Post to Microsoft Teams”",
+        "Workflow step “Post to Discord”"
+      ],
+      "verified": true
+    },
+    {
+      "id": "com.filepilot.wordpress",
+      "name": "WordPress helper",
+      "version": "1.0.0",
+      "description": "Back up the database, switch maintenance mode, clear caches and check for updates of WordPress sites over SSH, with WP-CLI.",
+      "author": "FilePilot",
+      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/wordpress",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/wordpress-v1.0.0/com.filepilot.wordpress-1.0.0.zip",
+      "sha256": "10552fe36c4e27295cd49e26b260e154dba2b3a4da4ceb1c1d19a5ff199f5f91",
+      "tags": [
+        "websites",
+        "wordpress",
+        "ssh",
+        "workflow-steps"
+      ],
+      "min_app_version": "0.4.0",
+      "permissions": [
+        "ssh"
+      ],
+      "adds": [
+        "Workflow step “WordPress: back up the database”",
+        "Workflow step “WordPress: maintenance mode”",
+        "Workflow step “WordPress: clear caches”",
+        "“WordPress: version and updates” in the right-click menu",
+        "“WordPress: clear caches” in the right-click menu",
+        "“WordPress: maintenance mode on” in the right-click menu",
+        "“WordPress: maintenance mode off” in the right-click menu"
+      ],
+      "verified": true
+    }
+  ]
 }

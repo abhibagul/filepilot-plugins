@@ -1,0 +1,70 @@
+{
+  "id": "com.filepilot.cloudflare",
+  "name": "Cloudflare",
+  "version": "1.0.0",
+  "description": "Clear Cloudflare's cache after you upload: as a workflow step, or from the right-click menu of files.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/cloudflare",
+  "entry": "index.js",
+  "permissions": [
+    "network"
+  ],
+  "contributes": {
+    "steps": [
+      {
+        "id": "purge",
+        "title": "Clear Cloudflare cache",
+        "description": "Clears Cloudflare's cache of your site, everything or only some addresses, so visitors get the files you just uploaded.",
+        "group": "Server",
+        "icon": "RefreshCcw",
+        "summary": "Clear Cloudflare cache ({what})",
+        "fields": [
+          {
+            "key": "what",
+            "label": "Clear",
+            "type": "select",
+            "default": "everything",
+            "options": [
+              {
+                "value": "everything",
+                "label": "Everything"
+              },
+              {
+                "value": "urls",
+                "label": "Only these addresses"
+              }
+            ]
+          },
+          {
+            "key": "urls",
+            "label": "Addresses, one per line",
+            "type": "textarea",
+            "placeholder": "https://example.com/css/style.css",
+            "help": "Only used for “Only these addresses”. Values like {date} work."
+          },
+          {
+            "key": "zone",
+            "label": "Zone ID (leave empty for the one in Settings)",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "id": "purge-files",
+        "title": "Clear Cloudflare cache for these files",
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      }
+    ]
+  },
+  "tags": [
+    "websites",
+    "cdn",
+    "workflow-steps"
+  ],
+  "min_app_version": "0.4.0"
+}

@@ -1,0 +1,114 @@
+// Pack every plugin in plugins/ into dist/<id>-<version>.zip and write its
+// entry in registry.json (download link, SHA-256, permissions, what it adds).
+// Usage: node scripts/build-plugins.mjs
+// Then publish each zip as a GitHub release asset named in "download".
+import { readFile, writeFile, readdir, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+
+const REPO = 'https://github.com/abhibagul/filepilot-plugins';
+const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const pluginsDir = join(root, 'plugins');
+const distDir = join(root, 'dist');
+
+// ── A small zip writer (stored, no compression: plugins are a few KB) ──────
+const CRC_TABLE = new Uint32Array(256).map((_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (buf) => {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+function zip(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  // A fixed date (1 Jan 2026) so the same files give the same zip and hash.
+  const time = 0;
+  const date = ((2026 - 1980) << 9) | (1 << 5) | 1;
+  for (const [name, data] of files) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 names
+    local.writeUInt16LE(0, 8); // stored
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(date, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    parts.push(local, nameBuf, data);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(20, 4);
+    entry.writeUInt16LE(20, 6);
+    entry.writeUInt16LE(0x0800, 8);
+    entry.writeUInt16LE(0, 10);
+    entry.writeUInt16LE(time, 12);
+    entry.writeUInt16LE(date, 14);
+    entry.writeUInt32LE(crc, 16);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(data.length, 24);
+    entry.writeUInt16LE(nameBuf.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    central.push(entry, nameBuf);
+    offset += local.length + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(centralBuf.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, centralBuf, end]);
+}
+
+/** What a plugin adds, in the words FilePilot uses. */
+function adds(m) {
+  const c = m.contributes || {};
+  return [
+    ...(m.protocol ? [`Add ${m.protocol.name || m.protocol.scheme} connections`] : []),
+    ...(c.steps || []).map((s) => `Workflow step “${s.title}”`),
+    ...(c.commands || []).map((s) => `“${s.title}” in the right-click menu`),
+    ...(c.previews || []).map((p) => `Previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`),
+  ];
+}
+
+await mkdir(distDir, { recursive: true });
+const registryPath = join(root, 'registry.json');
+const registry = JSON.parse(await readFile(registryPath, 'utf8'));
+for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
+  const dir = join(pluginsDir, folder);
+  const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
+  const names = (await readdir(dir)).filter((n) => /\.(json|js|md)$/.test(n)).sort();
+  const bytes = zip(await Promise.all(names.map(async (n) => [n, await readFile(join(dir, n))])));
+  const file = `${manifest.id}-${manifest.version}.zip`;
+  await writeFile(join(distDir, file), bytes);
+  const entry = {
+    id: manifest.id,
+    name: manifest.name,
+    version: manifest.version,
+    description: manifest.description,
+    author: manifest.author,
+    homepage: manifest.homepage,
+    download: `${REPO}/releases/download/${folder}-v${manifest.version}/${file}`,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    tags: manifest.tags || [],
+    min_app_version: manifest.min_app_version,
+    permissions: manifest.permissions || [],
+    adds: adds(manifest),
+    verified: true,
+  };
+  registry.plugins = [...registry.plugins.filter((p) => p.id !== entry.id), entry];
+  console.log(`${file}  ${entry.sha256}`);
+}
+registry.plugins.sort((a, b) => a.name.localeCompare(b.name));
+await writeFile(registryPath, `${JSON.stringify(registry, null, 2)}\n`);
+console.log(`registry.json: ${registry.plugins.length} plugin(s)`);
