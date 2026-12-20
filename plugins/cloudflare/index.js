@@ -3,12 +3,16 @@
 //
 // One API token reaches all your sites. Each site can have its website
 // address and the server folder it is served from: right-click a file there
-// and FilePilot clears exactly its address. The panel shows your sites,
-// Development Mode, Clear everything and the last clears.
+// and FilePilot clears exactly its address; right-click a folder and it
+// clears everything under it (a prefix, on every plan since April 2025). The
+// panel shows your sites, Development Mode, I'm Under Attack, Clear
+// everything and the last clears.
 
 const API = 'https://api.cloudflare.com/client/v4';
-/** Cloudflare clears at most 30 addresses per request. */
-const BATCH = 30;
+/** Cloudflare takes up to 100 addresses or folders per request, on every plan. */
+const BATCH = 100;
+/** "Too many requests" (the free plan allows about 5 clears a minute): wait and try again, this many times. */
+const RETRIES = 3;
 const TOKEN_PAGE = 'https://dash.cloudflare.com/profile/api-tokens';
 /** Sites looked up recently are reused for a minute (the panel draws often). */
 const ZONES_FOR_MS = 60_000;
@@ -19,7 +23,7 @@ FilePilotAPI.registerSetting('token', {
   required: true,
   group: 'Account',
   placeholder: 'Paste your Cloudflare API token',
-  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Add Zone → Zone Settings → Edit to switch Development Mode from FilePilot.',
+  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Add Zone → Zone Settings → Edit to switch Development Mode and I’m Under Attack from FilePilot.',
   link: { label: 'Create a token', url: TOKEN_PAGE },
 });
 FilePilotAPI.registerSetting('zone', {
@@ -50,15 +54,33 @@ function explain(/** @type {number} */ status, /** @type {{ code: number, messag
   return said ? `Cloudflare: ${said}` : `Cloudflare answered ${status}`;
 }
 
-/** A Cloudflare API call: its "result", or a clear error. */
-async function cf(/** @type {string} */ path, /** @type {{ method?: string, body?: unknown }} */ options = {}) {
+/** How long Cloudflare asks to wait before trying again (its Retry-After), in seconds. */
+function retryAfter(/** @type {Record<string, string>} */ headers, /** @type {number} */ attempt) {
+  const v = Object.entries(headers || {}).find(([k]) => k.toLowerCase() === 'retry-after');
+  const n = v ? Number(v[1]) : NaN;
+  return Math.min(60, Number.isFinite(n) && n >= 0 ? n : 15 * attempt);
+}
+
+/**
+ * A Cloudflare API call: its "result", or a clear error. When Cloudflare
+ * says too many requests, it waits as asked and tries again (`onWait` says so).
+ */
+async function cf(/** @type {string} */ path, /** @type {{ method?: string, body?: unknown, onWait?: (seconds: number) => unknown }} */ options = {}) {
   const token = await setting('token');
   if (!token) throw new Error('Add your Cloudflare API token first (this plugin’s page → Settings)');
-  const res = await FilePilotAPI.http(`${API}${path}`, {
-    method: options.method || 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  const send = () =>
+    FilePilotAPI.http(`${API}${path}`, {
+      method: options.method || 'GET',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+  let res = await send();
+  for (let attempt = 1; res.status === 429 && attempt <= RETRIES; attempt++) {
+    const wait = retryAfter(res.headers, attempt);
+    if (options.onWait) await options.onWait(wait);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    res = await send();
+  }
   /** @type {any} */
   let data = {};
   try {
@@ -110,22 +132,41 @@ async function purgeEverything(/** @type {Zone} */ zone) {
   await cf(`/zones/${zone.id}/purge_cache`, { method: 'POST', body: { purge_everything: true } });
 }
 
-/** Clear these addresses, 30 at a time. What was cleared, and lines that are not addresses. */
-async function purgeUrls(/** @type {Zone} */ zone, /** @type {string[]} */ lines, /** @type {(done: number, total: number) => Promise<boolean>} */ progress = async () => true) {
-  const isUrl = (/** @type {string} */ u) => /^https?:\/\/\S+$/i.test(u);
-  const clean = [...new Set(lines.map((u) => u.trim()).filter(isUrl))];
+/** A folder's address as Cloudflare clears it by prefix: "shop.example.com/css/" (no scheme, ends with /). */
+function prefixOf(/** @type {string} */ url) {
+  const p = url.trim().replace(/^https?:\/\//i, '').replace(/[?#].*$/, '');
+  return p.endsWith('/') ? p : `${p}/`;
+}
+
+/** @typedef {(done: number, total: number, text?: string) => Promise<boolean>} Progress */
+
+/**
+ * Clear these addresses ("files") or everything under these folders
+ * ("prefixes"), 100 at a time. What was cleared, and lines that are not
+ * addresses.
+ */
+async function purgeList(/** @type {Zone} */ zone, /** @type {string[]} */ lines, /** @type {'files' | 'prefixes'} */ kind = 'files', /** @type {Progress} */ progress = async () => true) {
+  const isUrl = (/** @type {string} */ u) => /^https?:\/\/[^\s/]+/i.test(u) && !/\s/.test(u);
+  const urls = [...new Set(lines.map((u) => u.trim()).filter(isUrl))];
   const skipped = lines.map((u) => u.trim()).filter((u) => u && !isUrl(u));
-  if (clean.length === 0) throw new Error('No addresses to clear: they start with https://');
+  if (urls.length === 0) throw new Error('No addresses to clear: they start with https://');
+  const keys = kind === 'prefixes' ? [...new Set(urls.map(prefixOf))] : urls;
   /** @type {string[]} */
   const cleared = [];
-  for (let i = 0; i < clean.length; i += BATCH) {
-    if (!(await progress(i, clean.length))) break;
-    const batch = clean.slice(i, i + BATCH);
-    await cf(`/zones/${zone.id}/purge_cache`, { method: 'POST', body: { files: batch } });
+  for (let i = 0; i < keys.length; i += BATCH) {
+    if (!(await progress(i, keys.length))) break;
+    const batch = keys.slice(i, i + BATCH);
+    await cf(`/zones/${zone.id}/purge_cache`, {
+      method: 'POST',
+      body: { [kind]: batch },
+      onWait: (seconds) => progress(i, keys.length, `Cloudflare asks to wait ${seconds} s before clearing more…`),
+    });
     cleared.push(...batch);
   }
   return { cleared, skipped };
 }
+
+const purgeUrls = (/** @type {Zone} */ zone, /** @type {string[]} */ lines, /** @type {Progress} */ progress) => purgeList(zone, lines, 'files', progress);
 
 // ── Sites: their address and server folder, and the last clears ──────────
 
@@ -237,11 +278,15 @@ FilePilotAPI.registerCheck(async () => {
 
 FilePilotAPI.registerStep('purge', async (params, ctx) => {
   const zone = await findZone(String(params.zone || ''));
-  if (params.what === 'urls') {
-    const { cleared, skipped } = await purgeUrls(zone, String(params.urls || '').split(/\r?\n/), (done, total) => ctx.progress(done, total, `Clearing addresses on ${zone.name}`));
+  if (params.what === 'urls' || params.what === 'folders') {
+    const folders = params.what === 'folders';
+    const { cleared, skipped } = await purgeList(zone, String(params.urls || '').split(/\r?\n/), folders ? 'prefixes' : 'files', (done, total, text) =>
+      ctx.progress(done, total, text || `Clearing ${folders ? 'folders' : 'addresses'} on ${zone.name}`),
+    );
     for (const s of skipped) await ctx.log(`Left out (not an address): ${s}`);
-    await remember(zone, plural(cleared.length, 'address'), 'Workflow');
-    return { message: `Cleared ${plural(cleared.length, 'address')} on ${zone.name}`, details: cleared };
+    const what = plural(cleared.length, folders ? 'folder' : 'address');
+    await remember(zone, what, 'Workflow');
+    return { message: `Cleared ${what} on ${zone.name}`, details: cleared };
   }
   await purgeEverything(zone);
   await remember(zone, 'Everything', 'Workflow');
@@ -249,23 +294,25 @@ FilePilotAPI.registerStep('purge', async (params, ctx) => {
   return `Cleared everything on ${zone.name}`;
 });
 
-// ── Right-click: clear these files ────────────────────────────────────────
+// ── Right-click: clear these files and folders ────────────────────────────
 
 FilePilotAPI.registerCommand('purge-files', async (ctx) => {
-  const files = ctx.files.filter((f) => !f.isDir);
-  if (files.length === 0) {
-    throw new Error('Choose files, not folders: Cloudflare clears single addresses. To clear a whole site, use Clear everything (the Cloudflare panel or the command palette).');
-  }
+  const chosen = ctx.files;
+  if (chosen.length === 0) throw new Error('Choose the files or folders to clear');
   const zones = await listZones();
   if (!zones.length) throw new Error('Your token reaches no sites: give it access to your site in Cloudflare');
-  let found = siteFor(await siteFolders(), files[0].path, ctx.server);
+  const first = chosen[0];
+  // A folder counts as a place inside itself when finding its site.
+  const probe = first.isDir ? `${norm(first.path)}/x` : first.path;
+  let found = siteFor(await siteFolders(), probe, ctx.server);
   if (!found) {
     // The first time in this folder: ask which site it is, and remember.
-    const lower = norm(files[0].path).toLowerCase();
+    const lower = norm(first.path).toLowerCase();
     const guess = zones.find((z) => lower.includes(z.name.toLowerCase()));
-    const folder = guessRoot(files[0].path, guess ? guess.name : '');
+    const folder = guessRoot(probe, guess ? guess.name : '');
+    const rest = norm(first.path).slice(folder === '/' ? 0 : folder.length) || '/';
     const answer = await ctx.ask({
-      title: 'Which site are these files on?',
+      title: `Which site ${chosen.length === 1 && first.isDir ? 'is this folder' : chosen.length === 1 ? 'is this file' : 'are these'} on?`,
       message: `FilePilot remembers it for this folder and the folders inside it${ctx.server ? ` on ${ctx.server}` : ''}.`,
       submit: 'Clear cache',
       fields: [
@@ -274,7 +321,7 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
         {
           key: 'root',
           label: 'Server folder of the site',
-          help: `The folder served at the website address (its index.html or index.php is here). With this folder, ${files[0].name} is at ${guess ? `https://${guess.name}` : 'the website address'}${norm(files[0].path).slice(folder === '/' ? 0 : folder.length) || '/'}.`,
+          help: `The folder served at the website address (its index.html or index.php is here). With this folder, ${first.name} is at ${guess ? `https://${guess.name}` : 'the website address'}${rest}${first.isDir && !rest.endsWith('/') ? '/' : ''}.`,
           default: folder,
           required: true,
         },
@@ -290,23 +337,39 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
   const zone = await findZone(found.id);
   const { address = '', root = '' } = found.folder;
   /** @type {string[]} */
-  const urls = [];
+  const fileUrls = [];
+  /** @type {string[]} */
+  const folderUrls = [];
   /** @type {{ text: string, status: 'error' }[]} */
   const outside = [];
-  for (const f of files) {
+  for (const f of chosen) {
     const url = urlOf(address, root, f.path);
-    if (url) urls.push(url);
-    else outside.push({ text: `${f.path} is not inside ${root}`, status: 'error' });
+    if (!url) outside.push({ text: `${f.path} is not inside ${root}`, status: 'error' });
+    else (f.isDir ? folderUrls : fileUrls).push(url);
   }
-  if (urls.length === 0) throw new Error(`These files are not inside ${root}, the folder of ${zone.name}`);
-  const { cleared } = await purgeUrls(zone, urls, (done, total) => ctx.progress(done, total, `Clearing on ${zone.name}`));
-  await remember(zone, plural(cleared.length, 'file'), 'Right-click menu');
+  if (!fileUrls.length && !folderUrls.length) throw new Error(`${chosen.length === 1 ? 'It is' : 'They are'} not inside ${root}, the folder of ${zone.name}`);
+  const total = fileUrls.length + folderUrls.length;
+  /** @type {{ text: string, status: 'ok' }[]} */
+  const done = [];
+  if (fileUrls.length) {
+    const { cleared } = await purgeList(zone, fileUrls, 'files', (d, _t, text) => ctx.progress(d, total, text || `Clearing on ${zone.name}`));
+    done.push(...cleared.map((text) => ({ text, status: /** @type {'ok'} */ ('ok') })));
+  }
+  if (folderUrls.length) {
+    const { cleared } = await purgeList(zone, folderUrls, 'prefixes', (d, _t, text) => ctx.progress(fileUrls.length + d, total, text || `Clearing folders on ${zone.name}`));
+    done.push(...cleared.map((p) => ({ text: `Everything under https://${p}`, status: /** @type {'ok'} */ ('ok') })));
+  }
+  const parts = [fileUrls.length && plural(fileUrls.length, 'file'), folderUrls.length && plural(folderUrls.length, 'folder')].filter(Boolean).join(' and ');
+  await remember(zone, parts, 'Right-click menu');
   return {
     title: 'Cache cleared',
     status: outside.length ? 'warn' : 'ok',
-    message: `Visitors to ${zone.name} now get the new ${cleared.length === 1 ? 'file' : 'files'}.`,
-    stats: [{ label: cleared.length === 1 ? 'Address cleared' : 'Addresses cleared', value: String(cleared.length) }],
-    details: [...cleared.map((text) => ({ text, status: /** @type {'ok'} */ ('ok') })), ...outside],
+    message: `Visitors to ${zone.name} now get the new ${folderUrls.length ? 'files' : fileUrls.length === 1 ? 'file' : 'files'}.`,
+    stats: [
+      ...(fileUrls.length ? [{ label: fileUrls.length === 1 ? 'File' : 'Files', value: String(fileUrls.length) }] : []),
+      ...(folderUrls.length ? [{ label: folderUrls.length === 1 ? 'Folder (all inside)' : 'Folders (all inside)', value: String(folderUrls.length) }] : []),
+    ],
+    details: [...done, ...outside],
   };
 });
 
@@ -344,6 +407,8 @@ let shown = '';
 let notice = null;
 /** Development Mode of the site shown: 'on' or 'off'; '' when the token may not read it. */
 let devMode = '';
+/** Its security level ('under_attack', 'medium'…); '' when the token may not read it. */
+let level = '';
 let devFor = '';
 
 const statusBadge = (/** @type {Zone} */ z) =>
@@ -353,6 +418,7 @@ const statusBadge = (/** @type {Zone} */ z) =>
       ? '<span class="fp-badge ok"><span class="fp-dot ok"></span> Active</span>'
       : `<span class="fp-badge warn">${esc(z.status)}</span>`;
 
+/** Development Mode and the security level of a site (each left out when the token may not read it). */
 async function readDevMode(/** @type {Zone} */ zone) {
   devFor = zone.id;
   try {
@@ -360,6 +426,12 @@ async function readDevMode(/** @type {Zone} */ zone) {
     devMode = r && r.value === 'on' ? 'on' : 'off';
   } catch (_) {
     devMode = '';
+  }
+  try {
+    const r = await cf(`/zones/${zone.id}/settings/security_level`);
+    level = r && typeof r.value === 'string' ? r.value : '';
+  } catch (_) {
+    level = '';
   }
 }
 
@@ -408,6 +480,13 @@ FilePilotAPI.registerPanel('sites', {
           devMode === 'on' ? 'On: Cloudflare is not caching. It turns off by itself after 3 hours.' : 'Off: Cloudflare caches as usual.'
         }</span></div><button class="small" data-action="dev-${devMode === 'on' ? 'off' : 'on'}">${devMode === 'on' ? 'Turn off' : 'Turn on'}</button></div>`
       : '';
+    const attack = level
+      ? level === 'under_attack'
+        ? `<div class="fp-notice warn"><i data-icon="ShieldAlert"></i><div class="fp-stack" style="gap:6px"><div><b>I’m Under Attack is on.</b> Visitors see a check page for a few seconds before the site.</div>
+            <button class="small" data-action="attack-off">Turn off</button></div></div>`
+        : `<div class="fp-between"><div class="fp-stack" style="gap:0;min-width:0"><b>I’m Under Attack</b><span class="fp-small fp-muted">For a site being flooded: every visitor is checked first.</span></div>
+            <button class="small" data-action="attack-on" data-confirm="Turn on I’m Under Attack for ${esc(zone.name)}? Every visitor sees a check page for a few seconds; turn it off when the attack is over." data-confirm-label="Turn on">Turn on</button></div>`
+      : '';
     const historyHtml = history.length
       ? `<ul class="fp-list">${history
           .map(
@@ -427,11 +506,15 @@ FilePilotAPI.registerPanel('sites', {
           <button class="quiet" data-action="refresh"><i data-icon="RefreshCw"></i> Refresh</button>
         </div>
         ${dev}
+        ${attack ? `<hr>${attack}` : ''}
       </div>
       <details>
-        <summary>Clear chosen addresses</summary>
-        <div class="fp-stack"><div class="fp-field"><textarea name="urls" placeholder="https://${esc(zone.name)}/css/site.css"></textarea><span class="fp-hint">One per line. Or right-click the files on your server.</span></div>
-        <button data-action="purge-urls"><i data-icon="Send"></i> Clear these</button></div>
+        <summary>Clear chosen addresses or folders</summary>
+        <div class="fp-stack">
+          <div class="fp-field"><label>Clear</label><select name="kind"><option value="files">These addresses</option><option value="prefixes">Everything under these folders</option></select></div>
+          <div class="fp-field"><textarea name="urls" placeholder="https://${esc(zone.name)}/css/site.css"></textarea><span class="fp-hint">One per line. Or right-click files and folders on your server.</span></div>
+          <button data-action="purge-urls"><i data-icon="Send"></i> Clear these</button>
+        </div>
       </details>
       <details${folder.address ? '' : ' open'}>
         <summary>Right-click menu for this site</summary>
@@ -477,9 +560,11 @@ FilePilotAPI.registerPanel('sites', {
           await remember(zone, 'Everything', 'Cloudflare panel');
           notice = { kind: 'ok', text: `Cleared everything Cloudflare keeps for ${zone.name}` };
         } else if (action === 'purge-urls') {
-          const { cleared, skipped } = await purgeUrls(zone, String(values.urls || '').split(/\r?\n/));
-          await remember(zone, plural(cleared.length, 'address'), 'Cloudflare panel');
-          notice = { kind: 'ok', text: `Cleared ${plural(cleared.length, 'address')}${skipped.length ? `; left out ${skipped.length} line(s) that are not addresses` : ''}` };
+          const folders = values.kind === 'prefixes';
+          const { cleared, skipped } = await purgeList(zone, String(values.urls || '').split(/\r?\n/), folders ? 'prefixes' : 'files');
+          const what = plural(cleared.length, folders ? 'folder' : 'address');
+          await remember(zone, what, 'Cloudflare panel');
+          notice = { kind: 'ok', text: `Cleared ${what}${skipped.length ? `; left out ${skipped.length} line(s) that are not addresses` : ''}` };
         } else if (action === 'save-folder') {
           const address = String(values.address || '').trim();
           if (address && !/^https?:\/\/[^/\s]+/i.test(address)) throw new Error('The website address starts with https://');
@@ -490,14 +575,28 @@ FilePilotAPI.registerPanel('sites', {
           const r = await cf(`/zones/${zone.id}/settings/development_mode`, { method: 'PATCH', body: { value: action === 'dev-on' ? 'on' : 'off' } });
           devMode = r && r.value === 'on' ? 'on' : 'off';
           notice = { kind: 'ok', text: devMode === 'on' ? 'Development Mode is on: Cloudflare is not caching for 3 hours' : 'Development Mode is off' };
+        } else if (action === 'attack-on') {
+          // The level before, to go back to it afterwards.
+          if (level && level !== 'under_attack') await FilePilotAPI.saveSetting(`level-before-${zone.id}`, level);
+          const r = await cf(`/zones/${zone.id}/settings/security_level`, { method: 'PATCH', body: { value: 'under_attack' } });
+          level = (r && r.value) || 'under_attack';
+          await remember(zone, 'I’m Under Attack on', 'Cloudflare panel');
+          notice = { kind: 'ok', text: 'I’m Under Attack is on: visitors are checked before they reach the site' };
+        } else if (action === 'attack-off') {
+          const before = (await setting(`level-before-${zone.id}`)) || 'medium';
+          const r = await cf(`/zones/${zone.id}/settings/security_level`, { method: 'PATCH', body: { value: before } });
+          level = (r && r.value) || before;
+          await remember(zone, 'I’m Under Attack off', 'Cloudflare panel');
+          notice = { kind: 'ok', text: `I’m Under Attack is off (security level back to ${level})` };
         }
       }
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
-      notice = { kind: 'error', text: action.startsWith('dev-') && /not allowed/.test(text) ? 'The token may not change Development Mode: give it Zone → Zone Settings → Edit' : text };
+      const which = action.startsWith('dev-') ? 'Development Mode' : action.startsWith('attack-') ? 'I’m Under Attack' : '';
+      notice = { kind: 'error', text: which && /not allowed/.test(text) ? `The token may not change ${which}: give it Zone → Zone Settings → Edit` : text };
     }
   },
 });
 
 // For the tests (not used by FilePilot).
-if (typeof module !== 'undefined') module.exports = { urlOf, siteFor, explain, guessRoot };
+if (typeof module !== 'undefined') module.exports = { urlOf, siteFor, explain, guessRoot, prefixOf };

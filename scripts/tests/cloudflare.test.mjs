@@ -9,9 +9,12 @@ const SHOP = 'a'.repeat(32);
 const BLOG = 'b'.repeat(32);
 
 /** Cloudflare's API as far as the plugin uses it, recording each call. */
-function fakeCloudflare({ token = 't0k', zones = [{ id: SHOP, name: 'shop.example.com' }, { id: BLOG, name: 'blog.example.net' }], refuse = null } = {}) {
+function fakeCloudflare({ token = 't0k', zones = [{ id: SHOP, name: 'shop.example.com' }, { id: BLOG, name: 'blog.example.net' }], refuse = null, busy = 0 } = {}) {
   const calls = [];
   let dev = 'off';
+  let level = 'medium';
+  // The first `busy` clears answer "too many requests" (as the free plan does after 25).
+  let tooMany = busy;
   const answer = (status, body) => ({ status, ok: status < 400, body: JSON.stringify(body) });
   const ok = (result) => answer(200, { success: true, errors: [], result });
   const http = (url, o = {}) => {
@@ -22,7 +25,16 @@ function fakeCloudflare({ token = 't0k', zones = [{ id: SHOP, name: 'shop.exampl
     if (refuse && refuse(path, o)) return answer(403, { success: false, errors: [{ code: 10000, message: 'Authentication error' }] });
     if (path === '/zones') return ok(zones.map((z) => ({ ...z, status: 'active', paused: false, plan: { name: 'Free Website' } })));
     let m = path.match(/^\/zones\/(\w+)\/purge_cache$/);
+    if (m && tooMany > 0) {
+      tooMany--;
+      return { ...answer(429, { success: false, errors: [{ code: 971, message: 'Please wait and consider throttling your request speed' }] }), headers: { 'Retry-After': '0' } };
+    }
     if (m) return zones.some((z) => z.id === m[1]) ? ok({ id: m[1] }) : answer(404, { success: false, errors: [{ code: 7003, message: 'Could not route' }] });
+    m = path.match(/^\/zones\/(\w+)\/settings\/security_level$/);
+    if (m) {
+      if (o.method === 'PATCH') level = JSON.parse(o.body).value;
+      return ok({ id: 'security_level', value: level });
+    }
     m = path.match(/^\/zones\/(\w+)\/settings\/development_mode$/);
     if (m) {
       if (o.method === 'PATCH') dev = JSON.parse(o.body).value;
@@ -78,15 +90,35 @@ test('step: everything on a site named in the step, or the main site', async () 
   await assert.rejects(plugin.runStep('purge', { what: 'everything', zone: 'other.org' }), /does not reach other\.org: it reaches blog\.example\.net, shop\.example\.com/);
 });
 
-test('step: addresses 30 at a time, lines that are not addresses left out and logged', async () => {
+test('step: addresses 100 at a time, lines that are not addresses left out and logged', async () => {
   const cf = fakeCloudflare();
   const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP } });
-  const urls = Array.from({ length: 31 }, (_, i) => `https://shop.example.com/${i}.css`);
+  const urls = Array.from({ length: 101 }, (_, i) => `https://shop.example.com/${i}.css`);
   const r = await plugin.runStep('purge', { what: 'urls', urls: [...urls, 'not an address', urls[0]].join('\n') });
-  assert.equal(r.message, 'Cleared 31 addresses on shop.example.com');
+  assert.equal(r.message, 'Cleared 101 addresses on shop.example.com');
   assert.deepEqual(r.log, ['Left out (not an address): not an address']);
-  assert.deepEqual(cf.purges().map((c) => c.body.files.length), [30, 1]);
-  assert.deepEqual(r.progress.map((p) => [p.done, p.total]), [[0, 31], [30, 31]]);
+  assert.deepEqual(cf.purges().map((c) => c.body.files.length), [100, 1]);
+  assert.deepEqual(r.progress.map((p) => [p.done, p.total]), [[0, 101], [100, 101]]);
+});
+
+test('step: everything under folders, by prefix', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP } });
+  const r = await plugin.runStep('purge', { what: 'folders', urls: 'https://shop.example.com/blog\nhttp://shop.example.com/img/?v=2\nhttps://shop.example.com/blog/' });
+  assert.equal(r.message, 'Cleared 2 folders on shop.example.com');
+  assert.deepEqual(cf.purges()[0].body, { prefixes: ['shop.example.com/blog/', 'shop.example.com/img/'] });
+});
+
+test('too many requests: it waits as Cloudflare asks and tries again, saying so', async () => {
+  const cf = fakeCloudflare({ busy: 2 });
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP } });
+  const r = await plugin.runStep('purge', { what: 'urls', urls: 'https://shop.example.com/a.css' });
+  assert.equal(r.message, 'Cleared 1 address on shop.example.com');
+  assert.equal(cf.purges().length, 3);
+  assert.ok(r.progress.some((p) => /asks to wait 0 s/.test(p.text)));
+  // Still busy after three tries: a clear message.
+  const stuck = await loadPlugin({ dir, http: fakeCloudflare({ busy: 9 }).http, settings: { token: 't0k', zone: SHOP } });
+  await assert.rejects(stuck.runStep('purge', { what: 'everything' }), /limiting requests: wait a minute/);
 });
 
 test('right-click: asks once which site a folder is, then remembers it', async () => {
@@ -100,7 +132,7 @@ test('right-click: asks once which site a folder is, then remembers it', async (
   assert.equal(first.asked[0].fields[0].default, SHOP);
   assert.equal(first.asked[0].fields[2].default, '/var/www/shop.example.com/public');
   assert.match(first.asked[0].fields[2].help, /a b\.css is at https:\/\/shop\.example\.com\/css\/a b\.css/);
-  assert.deepEqual(first.outcome.stats, [{ label: 'Address cleared', value: '1' }]);
+  assert.deepEqual(first.outcome.stats, [{ label: 'File', value: '1' }]);
   assert.deepEqual(cf.purges()[0].body, { files: ['https://shop.example.com/css/a%20b.css'] });
 
   const again = await plugin.runCommand('purge-files', ['/var/www/shop.example.com/public/js/app.js', '/var/www/other/x.js'], { server: 'Shop server' });
@@ -124,9 +156,25 @@ test('right-click: settings of version 1.0 keep working without a question', asy
   assert.deepEqual(cf.purges()[0].body, { files: ['https://shop.example.com/index.php'] });
 });
 
-test('right-click: folders are refused, saying what to do instead', async () => {
-  const plugin = await loadPlugin({ dir, http: fakeCloudflare().http, settings: { token: 't0k' } });
-  await assert.rejects(plugin.runCommand('purge-files', [{ path: '/var/www/html', isDir: true }]), /Choose files, not folders/);
+test('right-click: a folder clears everything under it, files their own address', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP, site: 'https://shop.example.com', root: '/var/www/html' } });
+  const r = await plugin.runCommand('purge-files', [{ path: '/var/www/html/css', isDir: true }, '/var/www/html/index.php']);
+  assert.deepEqual(r.asked, []);
+  assert.deepEqual(
+    cf.purges().map((c) => c.body),
+    [{ files: ['https://shop.example.com/index.php'] }, { prefixes: ['shop.example.com/css/'] }],
+  );
+  assert.deepEqual(r.outcome.stats, [
+    { label: 'File', value: '1' },
+    { label: 'Folder (all inside)', value: '1' },
+  ]);
+  assert.deepEqual(r.outcome.details.map((d) => d.text), ['https://shop.example.com/index.php', 'Everything under https://shop.example.com/css/']);
+  // The first time, the question is about the folder, and suggests the web root above it.
+  const fresh = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k' } });
+  const q = (await fresh.runCommand('purge-files', [{ path: '/home/u/public_html/blog', isDir: true }], { answers: null })).asked[0];
+  assert.equal(q.title, 'Which site is this folder on?');
+  assert.equal(q.fields[2].default, '/home/u/public_html');
 });
 
 test('palette: clear a whole site after asking which', async () => {
@@ -185,4 +233,28 @@ test('right-click: the web root it suggests', async () => {
   assert.equal(await suggested('/var/www/html/index.php'), '/var/www/html');
   assert.equal(await suggested('/srv/sites/example.com/assets/app.js'), '/srv/sites/example.com');
   assert.equal(await suggested('/data/x/app.js'), '/data/x');
+});
+
+test('panel: I’m Under Attack on (asks first) and back to the level before', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP } });
+  let html = await plugin.renderPanel('sites');
+  assert.match(html, /data-action="attack-on" data-confirm="Turn on I’m Under Attack/);
+  ({ html } = await plugin.panelAction('sites', 'attack-on'));
+  assert.match(html, /I’m Under Attack is on\./);
+  assert.equal(plugin.record.settings[`level-before-${SHOP}`], 'medium');
+  ({ html } = await plugin.panelAction('sites', 'attack-off'));
+  assert.match(html, /security level back to medium/);
+  assert.deepEqual(
+    cf.calls.filter((c) => c.method === 'PATCH').map((c) => c.body.value),
+    ['under_attack', 'medium'],
+  );
+});
+
+test('panel: clear chosen folders', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't0k', zone: SHOP } });
+  const { html } = await plugin.panelAction('sites', 'purge-urls', { kind: 'prefixes', urls: 'https://shop.example.com/blog/' });
+  assert.match(html, /Cleared 1 folder/);
+  assert.deepEqual(cf.purges()[0].body, { prefixes: ['shop.example.com/blog/'] });
 });

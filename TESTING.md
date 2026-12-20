@@ -40,36 +40,122 @@ Check:
 7. **Test run** of a workflow with all three steps.
    You should see: "Would post …" for each, and nothing in the channels.
 
-## Cloudflare cache purge
+## Cloudflare (1.1.0)
 
-Set up:
+### Set up
 
-- A site on Cloudflare (a free plan is enough), served from a server you can
-  reach with FilePilot.
-- An API token: dashboard → My Profile → API Tokens → Create token → Custom,
-  permission **Zone → Cache Purge → Purge**, for that zone only.
-- The Zone ID: the site's Overview page, right column.
+- A test site on Cloudflare (the free plan is enough), served from a server
+  you reach with FilePilot. Best a site where clearing the cache and the
+  check page of I'm Under Attack do no harm.
+- Two API tokens (Cloudflare → My Profile → API Tokens → Create Token →
+  Custom token), for that site under Zone Resources:
+  - **Full**: Zone → Zone → Read, Zone → Cache Purge → Purge,
+    Zone → Zone Settings → Edit;
+  - **Purge only**: Zone → Zone → Read, Zone → Cache Purge → Purge.
+- In the browser, the developer tools' Network panel shows each file's
+  `cf-cache-status`: `HIT` (from Cloudflare's cache) or `MISS`/`EXPIRED`
+  (fresh from your server). Load a page twice first, so its files are `HIT`.
 
-Check:
+### Settings and Test
 
-1. Enter the token, Zone ID, website address (`https://your-site`) and the
-   server folder of the website (e.g. `/var/www/html`).
-2. Upload a changed CSS file. Right-click it → **Clear Cloudflare cache for
-   these files**.
-   You should see: "Cleared 1 address(es)"; opening the file's address
-   shows the new version (`cf-cache-status: MISS` in the browser's network
-   panel on the first load).
-3. Right-click a file outside the website folder.
-   You should see: "… is not inside the website folder", nothing cleared.
-4. New workflow → **Clear Cloudflare cache**, "Everything". Run it.
-   You should see: "Cleared everything"; in Cloudflare → Caching →
-   Configuration, the purge is done (the next load of any page is a MISS).
-5. Change one character of the token and run again.
-   You should see: the step fails with "Cloudflare: …" and Cloudflare's own
-   message (e.g. "Authentication error").
-6. A token without the Cache Purge permission.
-   You should see: the step fails, and the message names the permission
-   problem rather than "success".
+1. Plugins → Cloudflare. The page says **Finish setting up: API token is
+   needed**, the sidebar row says *Finish setting up*.
+2. Settings → paste the Full token → **Test settings**.
+   You should see: "Connected: the token reaches N sites" and one line per
+   site with its status and plan. The notice at the top goes away.
+3. **Main site**: the list shows your sites (press ↻ if it was empty
+   before the token). Choose the test site.
+4. Change one character of the token → Test.
+   You should see: "Cloudflare does not accept this API token…".
+5. A token for no site (Zone Resources: another account's site, or none).
+   You should see: "The token works but reaches no sites" and how to fix it.
+6. Close FilePilot, open it again: the token is still there. It is in the
+   system keychain (Windows: Credential Manager → Windows Credentials →
+   `plugin:com.filepilot.cloudflare:token.com.filepilot.credentials`), not
+   in the settings database.
+
+### The panel (cloud icon in the left bar)
+
+7. With no token: **Connect Cloudflare**, paste a token → **Connect**.
+   You should see: "Connected: …", your sites as buttons (or a list above
+   six), the main site's card with its status and plan.
+8. **Clear everything** → it asks first ("Clear everything Cloudflare keeps
+   for …?") → confirm.
+   You should see: "Cleared everything…", the button spins while it works,
+   and **Last clears** lists "Everything · Cloudflare panel · Just now".
+   In the browser, the next load of the page's files is a `MISS`, then `HIT`.
+9. **Clear chosen addresses or folders** → "These addresses", paste
+   `https://your-site/css/site.css` → **Clear these**.
+   Then "Everything under these folders" with `https://your-site/css/`.
+   You should see: "Cleared 1 address", then "Cleared 1 folder"; only those
+   files are a `MISS` afterwards.
+10. **Development Mode → Turn on**.
+    You should see: the line says it is on; in Cloudflare → Caching →
+    Configuration, Development Mode is on. **Turn off** turns it off.
+11. **I'm Under Attack → Turn on** (asks first).
+    You should see: the amber notice "I'm Under Attack is on"; visiting the
+    site shows Cloudflare's check page. **Turn off**: "security level back
+    to medium" (or whatever it was before); the site opens straight away.
+12. With the Purge-only token: 10 and 11 are not shown (the token may not
+    read them), or turning them on says "The token may not change … give it
+    Zone → Zone Settings → Edit". Clearing still works.
+
+### Right-click on your server
+
+13. Connect to the server, go to a file of the site (e.g. `…/css/site.css`)
+    → right-click → **Clear from Cloudflare cache**.
+    The first time it asks **Which site is this file on?**:
+    - the site is chosen if the folder's path has its name;
+    - the server folder suggested is the web root (`public_html`,
+      `public`, `htdocs`, `www`, `html`…), not the file's own folder;
+    - the hint says the address the file gets. Check it is right.
+    → **Clear cache**.
+    You should see: the result window "Cache cleared" with the address;
+    in the browser that file is a `MISS`.
+14. Right-click another file of the same site.
+    You should see: no question this time, straight to the result.
+15. Right-click a **folder** of the site (e.g. `css`).
+    You should see: "Folder (all inside): 1", "Everything under
+    https://your-site/css/"; every file in it is a `MISS` afterwards.
+16. Select files of the site and one outside its folder → right-click.
+    You should see: the result is amber, the outside one is listed as
+    "… is not inside …", the others are cleared.
+17. Cancel the question (step 13 on a new folder → Cancel).
+    You should see: nothing happens, no message.
+18. Panel → **Right-click menu for this site**: the address and folder from
+    step 13 are there. Change them → **Save** → right-click again: the new
+    folder is used.
+
+### Command palette and workflows
+
+19. Command palette → **Clear Cloudflare cache of a site…** → pick the site
+    → **Clear everything**. You should see: "Cleared everything…".
+20. New workflow → **Clear Cloudflare cache**:
+    - "Everything", Site empty → clears the main site;
+    - Site `your-site.com` (or `https://www.your-site.com/`) → that site;
+    - Site `other.org` → the step fails: "Your token does not reach
+      other.org: it reaches …";
+    - "Only these addresses" with two addresses and a line `hello` → "Cleared
+      2 addresses", the run log says "Left out (not an address): hello";
+    - "Everything under these folders" with `https://your-site/blog/`.
+21. A workflow with a Copy or Sync step to the site, then **Clear Cloudflare
+    cache** → run it: the new files are live without waiting.
+
+### Limits (free plan)
+
+22. Clear 30 times quickly (e.g. a workflow with a loop, or the panel).
+    You should see: after about 25, the progress card says "Cloudflare asks
+    to wait … s before clearing more…" and then carries on; if Cloudflare
+    keeps refusing: "Cloudflare is limiting requests: wait a minute and try
+    again".
+
+### Update from 1.0
+
+23. With Cloudflare 1.0 installed and set up (token, Zone ID, website address,
+    server folder), update to 1.1.0.
+    You should see: right-click on a file in that folder clears it without a
+    question; Settings shows the old zone as the main site; workflows with
+    the old step still run.
 
 ## Image tools
 

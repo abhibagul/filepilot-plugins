@@ -32,15 +32,19 @@
               {
                 "value": "urls",
                 "label": "Only these addresses"
+              },
+              {
+                "value": "folders",
+                "label": "Everything under these folders"
               }
             ]
           },
           {
             "key": "urls",
-            "label": "Addresses, one per line",
+            "label": "Addresses or folders, one per line",
             "type": "textarea",
             "placeholder": "https://example.com/css/style.css",
-            "help": "Only for “Only these addresses”. Values like {date} work."
+            "help": "For “Only these addresses” and “Everything under these folders” (https://example.com/blog/). Values like {date} work."
           },
           {
             "key": "zone",
@@ -55,11 +59,12 @@
     "commands": [
       {
         "id": "purge-files",
-        "title": "Clear Cloudflare cache for these files",
+        "title": "Clear from Cloudflare cache",
         "where": [
           "file-menu",
           "palette"
-        ]
+        ],
+        "folders": true
       },
       {
         "id": "purge-site",
