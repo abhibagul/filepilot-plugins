@@ -19,6 +19,7 @@ async function load(folder, { settings = {}, http } = {}) {
     registerPreview: (id, fn) => (registered.previews[id] = fn),
     registerSetting: (key) => registered.settings.push(key),
     registerCheck: () => {},
+    onUpload: () => {},
     registerPanel: () => {},
     refreshPanel: () => {},
     getSetting: async (key) => settings[key] ?? null,
@@ -50,7 +51,7 @@ test('manifests: ids, versions, permissions', async () => {
     const { manifest } = await load(folder);
     assert.match(manifest.id, /^com\.filepilot\.[a-z-]+$/);
     assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
-    for (const p of manifest.permissions) assert.ok(['network', 'files:read', 'files:write', 'ssh'].includes(p), p);
+    for (const p of manifest.permissions) assert.ok(['network', 'files:read', 'files:write', 'ssh', 'uploads'].includes(p), p);
   }
 });
 

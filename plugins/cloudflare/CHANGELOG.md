@@ -5,6 +5,10 @@
 - **All your sites, in several Cloudflare accounts**: one token per account (the panel → Tokens), sites listed together and grouped by account; each site uses the token that reaches it.
 - **A panel that holds many sites**: a list with search; a page per site (clear everything, pages or a folder; pause caching; Under attack; last clears); a table of every site when the panel is opened in a tab.
 - **Right-click finds the site by itself**: from the connection's website (connection settings → Website), from the site's name in the path (shared hosting), or a folder it learned. Two connections with the same folder never mix up. Folders clear everything under them.
+- **Clear after I upload**, per site: files you upload are cleared by themselves a few seconds later (asks for the new permission “Know which files you upload”).
+- **Check Cloudflare cache status** (right-click): HIT, MISS, DYNAMIC… in plain words.
+- **Traffic** of the last 7 days on each site's page, and **speed settings**: Always Online, browser cache time, cache everything in a folder (only FilePilot's own cache rules are ever changed).
+- Its logo on the panel's button in the left bar.
 - **Not live yet** is explained: a site whose nameservers don't point to Cloudflare yet.
 - **Test settings** says what each token reaches, or which permission is missing.
 - Up to 100 addresses per request, and when Cloudflare says "too many requests" it waits and tries again.

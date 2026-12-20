@@ -136,6 +136,33 @@ Check:
     token reaches other.org"); "Only these addresses" with a line `hello`
     (logged as left out); "Everything under these folders".
 
+### Traffic, speed settings and cache rules
+
+26. A live site's page: **Last 7 days** shows requests, % served from cache,
+    data from cache and threats (compare with Cloudflare → Analytics). Without
+    Zone → Analytics → Read: "The token needs Zone → Analytics → Read".
+27. **Always Online** and **Browser cache** (e.g. 1 day): Cloudflare →
+    Caching → Configuration shows the same.
+28. **Cache everything in a folder**: add `/assets/`. Cloudflare → Caching →
+    Cache Rules lists "FilePilot: cache everything under /assets/" next to
+    your own rules, which are unchanged. An HTML file there is a `HIT` on its
+    second load. **Stop** removes only that rule.
+
+### Clear after upload and cache status
+
+29. Plugins → Cloudflare → update: FilePilot asks to allow **Know which files
+    you upload** (the update asks for more, so it is not installed by itself).
+30. A site's page → **Clear after I upload** on. Upload a changed file to that
+    site (its connection's Website set). A few seconds later: "Cloudflare:
+    cleared 1 file on … after your upload"; Last clears says "After upload ·
+    <connection>"; the file is a `MISS` once. Upload a folder: "1 folder".
+31. Upload to a site with the switch off, or to a folder FilePilot can't tie
+    to a site: nothing happens, no question.
+32. Right-click a CSS file and an HTML file → **Check Cloudflare cache
+    status**: the CSS file "Cached (HIT), stored … ago" (after a visit),
+    the HTML "Not cached (DYNAMIC)…" (unless the folder is cached whole);
+    a file of a not-live site: "Not served through Cloudflare".
+
 ### Limits and updating
 
 24. Clear about 30 times quickly (free plan): the progress card says

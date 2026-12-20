@@ -31,7 +31,7 @@ FilePilotAPI.registerSetting('token', {
   required: true,
   group: 'Account',
   placeholder: 'Paste your Cloudflare API token',
-  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Add Zone → Zone Settings → Edit to pause caching and switch Under attack from FilePilot. More accounts: the Cloudflare panel → Tokens.',
+  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Optional: Zone → Zone Settings → Edit (pause caching, Under attack, Always Online, browser cache), Zone → Analytics → Read (traffic), Zone → Cache Rules → Edit (cache everything in a folder). More accounts: the Cloudflare panel → Tokens.',
   link: { label: 'Create a token', url: TOKEN_PAGE },
 });
 FilePilotAPI.registerSetting('zone', {
@@ -263,6 +263,161 @@ async function purgeList(/** @type {Zone} */ zone, /** @type {string[]} */ lines
   return { cleared, skipped };
 }
 
+// ── Traffic, speed settings and cache rules ──────────────────────────────
+
+/** A GraphQL Analytics query with an account's token: its data, or a clear error. */
+async function gql(/** @type {string} */ accountId, /** @type {string} */ query, /** @type {Record<string, unknown>} */ variables) {
+  const token = await tokenOf(accountId);
+  const res = await FilePilotAPI.http(`${API}/graphql`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+  });
+  /** @type {any} */
+  let data = {};
+  try {
+    data = JSON.parse(res.body || '{}');
+  } catch (_) {
+    // Not JSON.
+  }
+  const errors = Array.isArray(data.errors) ? data.errors : [];
+  if (!res.ok || errors.length || !data.data) {
+    const said = errors.map((/** @type {any} */ e) => String(e.message || '')).join('; ');
+    if (res.status === 403 || /not authorized|authz|permission/i.test(said)) throw new Error('The token needs Zone → Analytics → Read');
+    throw new Error(said ? `Cloudflare: ${said}` : `Cloudflare answered ${res.status}`);
+  }
+  return data.data;
+}
+
+const STATS_QUERY = `query FilePilotSiteStats($zone: string, $since: Date, $until: Date) {
+  viewer { zones(filter: { zoneTag: $zone }) {
+    httpRequests1dGroups(limit: 8, filter: { date_geq: $since, date_leq: $until }) {
+      sum { requests cachedRequests bytes cachedBytes threats }
+    }
+  } }
+}`;
+
+/** @typedef {{ requests: number, cachedRequests: number, bytes: number, cachedBytes: number, threats: number }} Stats */
+
+/** A site's traffic over the last 7 days, added up. */
+async function siteStats(/** @type {Zone} */ zone) {
+  const day = (/** @type {number} */ back) => new Date(Date.now() - back * 86400000).toISOString().slice(0, 10);
+  const data = await gql(zone.accountId, STATS_QUERY, { zone: zone.id, since: day(6), until: day(0) });
+  const groups = (data && data.viewer && data.viewer.zones && data.viewer.zones[0] && data.viewer.zones[0].httpRequests1dGroups) || [];
+  /** @type {Stats} */
+  const total = { requests: 0, cachedRequests: 0, bytes: 0, cachedBytes: 0, threats: 0 };
+  for (const g of groups) for (const k of /** @type {(keyof Stats)[]} */ (Object.keys(total))) total[k] += Number((g.sum || {})[k]) || 0;
+  return total;
+}
+
+const bytesText = (/** @type {number} */ n) => {
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
+};
+const countText = (/** @type {number} */ n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : String(n));
+
+/** Browser cache times people pick (Cloudflare's browser_cache_ttl values, in seconds; 0: what your server says). */
+const BROWSER_TTL = [
+  [0, 'What your server says'],
+  [1800, '30 minutes'],
+  [14400, '4 hours'],
+  [86400, '1 day'],
+  [604800, '1 week'],
+  [2678400, '1 month'],
+  [31536000, '1 year'],
+];
+
+/** The cache rules FilePilot added ("Cache everything in a folder"), told apart by their description. */
+const RULE_TAG = 'FilePilot: cache everything under ';
+
+/** @typedef {{ rulesetId: string | null, rules: { id: string, folder: string }[] }} FolderRules */
+
+/** The site's cache rules FilePilot made, and the ruleset they live in. */
+async function folderRules(/** @type {Zone} */ zone) {
+  try {
+    const r = await cf(zone.accountId, `/zones/${zone.id}/rulesets/phases/http_request_cache_settings/entrypoint`);
+    return {
+      rulesetId: r && r.id ? String(r.id) : null,
+      rules: ((r && r.rules) || [])
+        .filter((/** @type {any} */ x) => typeof x.description === 'string' && x.description.startsWith(RULE_TAG))
+        .map((/** @type {any} */ x) => ({ id: String(x.id), folder: x.description.slice(RULE_TAG.length) })),
+    };
+  } catch (e) {
+    // No cache rules yet: the ruleset is made with the first one.
+    if (/no such site/i.test(e instanceof Error ? e.message : '')) return { rulesetId: null, rules: [] };
+    throw e;
+  }
+}
+
+/** "/blog" → "/blog/": a folder of the site, as cache rules match it. */
+function folderPath(/** @type {string} */ input) {
+  let p = input.trim().replace(/^https?:\/\/[^/]+/i, '').replace(/[?#].*$/, '');
+  if (!p.startsWith('/')) p = `/${p}`;
+  if (!p.endsWith('/')) p = `${p}/`;
+  if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(p) || p.includes('"')) throw new Error('A folder is a path like /assets/ or /wp-content/uploads/');
+  return p;
+}
+
+/** Add a rule: Cloudflare caches every file under this folder. Other rules of the site are left as they are. */
+async function addFolderRule(/** @type {Zone} */ zone, /** @type {string} */ folder) {
+  const rule = {
+    description: `${RULE_TAG}${folder}`,
+    expression: `starts_with(http.request.uri.path, "${folder}")`,
+    action: 'set_cache_settings',
+    action_parameters: { cache: true },
+    enabled: true,
+  };
+  const { rulesetId, rules } = await folderRules(zone);
+  if (rules.some((r) => r.folder === folder)) return;
+  if (rulesetId) await cf(zone.accountId, `/zones/${zone.id}/rulesets/${rulesetId}/rules`, { method: 'POST', body: rule });
+  // No cache rules yet: this makes the site's list with this one rule (there are none to keep).
+  else await cf(zone.accountId, `/zones/${zone.id}/rulesets/phases/http_request_cache_settings/entrypoint`, { method: 'PUT', body: { rules: [rule] } });
+}
+
+async function removeFolderRule(/** @type {Zone} */ zone, /** @type {string} */ ruleId) {
+  const { rulesetId, rules } = await folderRules(zone);
+  // Only a rule FilePilot made.
+  if (!rulesetId || !rules.some((r) => r.id === ruleId)) return;
+  await cf(zone.accountId, `/zones/${zone.id}/rulesets/${rulesetId}/rules/${ruleId}`, { method: 'DELETE' });
+}
+
+/** What Cloudflare's cache-status header says, in words. */
+function cacheVerdict(/** @type {Record<string, string>} */ headers) {
+  const h = (/** @type {string} */ k) => {
+    const e = Object.entries(headers || {}).find(([key]) => key.toLowerCase() === k);
+    return e ? String(e[1]) : '';
+  };
+  const status = h('cf-cache-status').toUpperCase();
+  const age = Number(h('age')) || 0;
+  const ageText = age >= 3600 ? `${Math.round(age / 3600)} h` : age >= 60 ? `${Math.round(age / 60)} min` : `${age} s`;
+  if (!h('cf-ray')) return { status: /** @type {'warn'} */ ('warn'), cached: false, text: 'Not served through Cloudflare (the site is not live on Cloudflare, or the address is wrong)' };
+  switch (status) {
+    case 'HIT':
+      return { status: /** @type {'ok'} */ ('ok'), cached: true, text: `Cached (HIT)${age ? `, stored ${ageText} ago` : ''}` };
+    case 'STALE':
+    case 'UPDATING':
+      return { status: /** @type {'ok'} */ ('ok'), cached: true, text: `Cached (${status}): an older copy while Cloudflare gets a fresh one` };
+    case 'REVALIDATED':
+      return { status: /** @type {'ok'} */ ('ok'), cached: true, text: 'Cached (REVALIDATED): your server confirmed the copy is current' };
+    case 'MISS':
+      return { status: /** @type {'warn'} */ ('warn'), cached: false, text: 'Not cached yet (MISS): fetched from your server; the next visit gets it from Cloudflare' };
+    case 'EXPIRED':
+      return { status: /** @type {'warn'} */ ('warn'), cached: false, text: 'Expired (EXPIRED): fetched fresh from your server' };
+    case 'BYPASS':
+      return { status: /** @type {'warn'} */ ('warn'), cached: false, text: 'Not cached (BYPASS): your server or a rule says not to' + (h('cache-control') ? ` (cache-control: ${h('cache-control')})` : '') };
+    case 'DYNAMIC':
+      return { status: /** @type {'warn'} */ ('warn'), cached: false, text: 'Not cached (DYNAMIC): Cloudflare does not cache this kind of file by default (HTML, for one). Cache everything in a folder changes that' };
+    default:
+      return { status: /** @type {'warn'} */ ('warn'), cached: false, text: status ? `Cache status ${status}` : 'Cloudflare gave no cache status' };
+  }
+}
+
 // ── Where files are: web roots, learned folders ──────────────────────────
 
 const norm = (/** @type {string} */ p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -426,11 +581,13 @@ async function locateAll(/** @type {any[]} */ chosen, /** @type {Zone[]} */ zone
   });
 }
 
-FilePilotAPI.registerCommand('purge-files', async (ctx) => {
+/**
+ * Each chosen file's site and web address: found by itself, else asked once
+ * (the connection's website, or which site a folder is). Null when the
+ * person cancels.
+ */
+async function resolveChosen(/** @type {any} */ ctx, /** @type {Zone[]} */ zones, /** @type {string} */ submit) {
   const chosen = ctx.files;
-  if (chosen.length === 0) throw new Error('Choose the files or folders to clear');
-  const zones = await listZones();
-  if (!zones.length) throw new Error('Your tokens reach no sites: give them access to your sites in Cloudflare');
   const conn = ctx.connection ? ctx.connection.id || ctx.connection.name : 'local';
   /** @type {{ url: string, root: string } | null} */
   let website = null;
@@ -444,14 +601,14 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
     if (ctx.connection && !ctx.connection.website) {
       // The connection has no website yet: FilePilot asks for it and saves it in the connection.
       website = await ctx.askWebsite({ url: guess ? `https://${guess.name}` : '', root });
-      if (!website) return;
+      if (!website) return null;
     } else {
       // This computer, or a folder outside the connection's website: which site is it?
       const rest = norm(f.path).slice(root === '/' ? 0 : root.length) || '/';
       const answer = await ctx.ask({
         title: `Which site is ${f.isDir ? 'this folder' : 'this file'} on?`,
         message: `FilePilot remembers it for this folder and the folders inside it${ctx.server ? ` on ${ctx.server}` : ''}.`,
-        submit: 'Clear cache',
+        submit,
         fields: [
           { key: 'zone', label: 'Site', type: 'select', options: zones.map((z) => ({ value: z.id, label: z.name })), default: (guess || zones[0]).id },
           { key: 'address', label: 'Website address', placeholder: 'https://example.com', help: 'Where visitors open the site.', default: guess ? `https://${guess.name}` : '', required: true },
@@ -464,7 +621,7 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
           },
         ],
       });
-      if (!answer) return;
+      if (!answer) return null;
       const address = String(answer.address || '').trim().replace(/\/+$/, '');
       if (!/^https?:\/\/[^/\s]+/i.test(address)) throw new Error('The website address starts with https://');
       /** @type {Learned[]} */
@@ -474,6 +631,16 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
     }
     located = await locateAll(chosen, zones, conn, website);
   }
+  return located;
+}
+
+FilePilotAPI.registerCommand('purge-files', async (ctx) => {
+  const chosen = ctx.files;
+  if (chosen.length === 0) throw new Error('Choose the files or folders to clear');
+  const zones = await listZones();
+  if (!zones.length) throw new Error('Your tokens reach no sites: give them access to your sites in Cloudflare');
+  const located = await resolveChosen(ctx, zones, 'Clear cache');
+  if (!located) return;
 
   // One group per site: a selection may hold several (shared hosting).
   /** @type {Map<string, { zone: Zone, files: string[], folders: string[] }>} */
@@ -530,6 +697,89 @@ FilePilotAPI.registerCommand('purge-files', async (ctx) => {
   };
 });
 
+// ── Right-click: is it cached? ────────────────────────────────────────────
+
+FilePilotAPI.registerCommand('cache-status', async (ctx) => {
+  const files = ctx.files.filter((f) => !f.isDir).slice(0, 25);
+  if (!files.length) throw new Error('Choose files (up to 25): their cache status is checked one by one');
+  const zones = await listZones();
+  if (!zones.length) throw new Error('Your tokens reach no sites: give them access to your sites in Cloudflare');
+  const located = await resolveChosen({ ...ctx, files }, zones, 'Check');
+  if (!located) return;
+  /** @type {{ text: string, status: 'ok' | 'warn' | 'error' }[]} */
+  const details = [];
+  let cached = 0;
+  for (const [i, l] of located.entries()) {
+    if (!(await ctx.progress(i, located.length, l.f.name))) break;
+    if (!l.url) {
+      details.push({ text: `${l.f.name}: ${l.missing ? `no token reaches ${l.missing}` : 'not inside a site’s folder'}`, status: 'error' });
+      continue;
+    }
+    try {
+      // HEAD: Cloudflare answers with the cache status, without sending the file.
+      const res = await FilePilotAPI.http(l.url, { method: 'HEAD', headers: { 'User-Agent': 'FilePilot cache check' } });
+      const v = cacheVerdict(res.headers);
+      if (v.cached) cached++;
+      details.push({ text: `${l.url}: ${res.status >= 400 ? `your site answered ${res.status}. ` : ''}${v.text}`, status: res.status >= 400 ? 'error' : v.status });
+    } catch (e) {
+      details.push({ text: `${l.url}: ${e instanceof Error ? e.message : String(e)}`, status: 'error' });
+    }
+  }
+  return {
+    title: 'Cache status',
+    status: details.some((d) => d.status === 'error') ? 'warn' : 'ok',
+    message: 'Checked just now. A check counts as a visit, so a MISS is usually cached for the next one.',
+    stats: [
+      { label: 'Cached', value: String(cached) },
+      { label: 'Not cached', value: String(details.length - cached) },
+    ],
+    details,
+  };
+});
+
+// ── After uploads: clear the sites that ask for it ────────────────────────
+
+/** Sites where uploads are cleared by themselves, by site ID. */
+async function autoClearSites() {
+  /** @type {Record<string, boolean>} */
+  const on = await readJson('autoClear', {});
+  return on;
+}
+
+FilePilotAPI.onUpload(async (uploaded) => {
+  const on = await autoClearSites();
+  if (!Object.values(on).some(Boolean)) return;
+  const zones = await listZones();
+  /** @type {Map<string, { zone: Zone, files: string[], folders: string[], via: Set<string> }>} */
+  const groups = new Map();
+  /** @type {Map<string, any[]>} */
+  const byConn = new Map();
+  for (const f of uploaded) {
+    const conn = f.connection ? f.connection.id || f.connection.name : 'local';
+    byConn.set(conn, [...(byConn.get(conn) || []), f]);
+  }
+  for (const [conn, list] of byConn) {
+    // Never a question after an upload: only what is found by itself.
+    for (const l of await locateAll(list, zones, conn, null)) {
+      if (!l.zone || !l.url || !on[l.zone.id]) continue;
+      const g = groups.get(l.zone.id) || { zone: l.zone, files: [], folders: [], via: new Set() };
+      (l.f.isDir ? g.folders : g.files).push(l.url);
+      if (l.f.connection) g.via.add(l.f.connection.name);
+      groups.set(l.zone.id, g);
+    }
+  }
+  if (!groups.size) return;
+  const said = [];
+  for (const g of groups.values()) {
+    if (g.files.length) await purgeList(g.zone, g.files, 'files');
+    if (g.folders.length) await purgeList(g.zone, g.folders, 'prefixes');
+    const what = [g.files.length && plural(g.files.length, 'file'), g.folders.length && plural(g.folders.length, 'folder')].filter(Boolean).join(' and ');
+    await remember(g.zone, what, `After upload${g.via.size ? ` · ${[...g.via].join(', ')}` : ''}`);
+    said.push(`${what} on ${g.zone.name}`);
+  }
+  return `cleared ${said.join(', ')} after your upload`;
+});
+
 // ── Command palette: clear a whole site ───────────────────────────────────
 
 FilePilotAPI.registerCommand('purge-site', async (ctx) => {
@@ -570,6 +820,13 @@ let notice = null;
 /** The shown site's settings: 'on' / 'off' and its level, or '' when the token may not read them. */
 let devMode = '';
 let level = '';
+/** Always Online 'on' / 'off', the browser cache time in seconds ('' when unknown). */
+let alwaysOnline = '';
+let browserTtl = '';
+/** @type {FolderRules | null | 'no-right'} */
+let rulesState = null;
+/** @type {Stats | string | null} the last 7 days, or why there are none */
+let statsState = null;
 let settingsFor = '';
 
 const icon = (/** @type {string} */ name) => `<i data-icon="${name}"></i>`;
@@ -586,20 +843,33 @@ function stateOf(/** @type {Zone} */ z) {
   return { dot: 'ok', text: 'Active', badge: '<span class="fp-badge ok"><span class="fp-dot ok"></span> Active</span>' };
 }
 
+/** A zone setting's value, or '' when the token may not read it. */
+async function zoneSetting(/** @type {Zone} */ zone, /** @type {string} */ name) {
+  try {
+    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/${name}`);
+    return r && r.value !== undefined && r.value !== null ? String(r.value) : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+/** Everything a site's page shows from Cloudflare, read at once. */
 async function readSiteSettings(/** @type {Zone} */ zone) {
   settingsFor = zone.id;
-  try {
-    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/development_mode`);
-    devMode = r && r.value === 'on' ? 'on' : 'off';
-  } catch (_) {
-    devMode = '';
-  }
-  try {
-    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/security_level`);
-    level = r && typeof r.value === 'string' ? r.value : '';
-  } catch (_) {
-    level = '';
-  }
+  const [dev, lvl, online, ttl, rules, stats] = await Promise.all([
+    zoneSetting(zone, 'development_mode'),
+    zoneSetting(zone, 'security_level'),
+    zoneSetting(zone, 'always_online'),
+    zoneSetting(zone, 'browser_cache_ttl'),
+    folderRules(zone).catch(() => /** @type {'no-right'} */ ('no-right')),
+    zone.status === 'active' ? siteStats(zone).catch((e) => (e instanceof Error ? e.message : String(e))) : Promise.resolve('Traffic shows once the site is live on Cloudflare.'),
+  ]);
+  devMode = dev === 'on' ? 'on' : dev ? 'off' : '';
+  level = lvl;
+  alwaysOnline = online;
+  browserTtl = ttl;
+  rulesState = rules;
+  statsState = stats;
 }
 
 function connectForm(/** @type {boolean} */ first) {
@@ -688,6 +958,40 @@ function tableView(/** @type {Zone[]} */ zones, /** @type {Clear[]} */ history) 
   </div>`;
 }
 
+/** The last 7 days: requests, from cache, data saved, threats. */
+function statsHtml() {
+  if (statsState === null) return '';
+  if (typeof statsState === 'string') {
+    return `<div class="fp-stack" style="gap:6px"><h3>Last 7 days</h3><p class="fp-small fp-muted">${esc(statsState)}</p></div>`;
+  }
+  const s = statsState;
+  const pct = s.requests ? Math.round((s.cachedRequests / s.requests) * 100) : 0;
+  return `<div class="fp-stack" style="gap:8px"><h3>Last 7 days</h3>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">
+      <div class="fp-stat"><span class="fp-stat-value">${countText(s.requests)}</span><span class="fp-stat-label">Requests</span></div>
+      <div class="fp-stat"><span class="fp-stat-value">${s.requests ? `${pct}%` : '—'}</span><span class="fp-stat-label">Served from cache</span></div>
+      <div class="fp-stat"><span class="fp-stat-value">${bytesText(s.cachedBytes)}</span><span class="fp-stat-label">Data from cache</span></div>
+      <div class="fp-stat"><span class="fp-stat-value">${countText(s.threats)}</span><span class="fp-stat-label">Threats stopped</span></div>
+    </div></div>`;
+}
+
+/** Cache everything in a folder: FilePilot's cache rules on this site. */
+function rulesHtml(/** @type {Zone} */ zone) {
+  const title = '<h3>Cache everything in a folder</h3>';
+  if (rulesState === 'no-right') {
+    return `<div class="fp-stack" style="gap:8px">${title}<p class="fp-small fp-muted">To cache every file of a folder (HTML too), give the token Zone → Cache Rules → Edit.</p></div>`;
+  }
+  const rules = rulesState ? rulesState.rules : [];
+  return `<div class="fp-stack" style="gap:8px">${title}
+    <p class="fp-small fp-soft">Cloudflare normally skips HTML and some other files. A folder here is cached whole (as your server’s cache headers allow). Your other cache rules are left as they are.</p>
+    ${rules.length ? `<ul class="fp-list">${rules
+      .map((r) => `<li><span class="fp-tile info">${icon('Folder')}</span><div class="fp-item-main"><span class="fp-item-title fp-mono">${esc(r.folder)}</span></div>
+        <button class="small quiet" data-action="rule-remove:${esc(r.id)}" data-confirm="Stop caching everything under ${esc(r.folder)} on ${esc(zone.name)}?" data-confirm-label="Stop">Stop</button></li>`)
+      .join('')}</ul>` : ''}
+    <div class="fp-row nowrap"><input name="rulefolder" placeholder="/assets/" aria-label="Folder to cache whole"><button data-action="rule-add">${icon('Plus')} Add</button></div>
+  </div>`;
+}
+
 /** One site's page. */
 async function siteView(/** @type {Zone} */ zone) {
   if (settingsFor !== zone.id) await readSiteSettings(zone);
@@ -703,6 +1007,7 @@ async function siteView(/** @type {Zone} */ zone) {
     `<li><div class="fp-item-main"><span class="fp-item-title">${title}</span><span class="fp-item-sub" style="white-space:normal">${sub}</span></div>${control}</li>`;
   const noRight = '<span class="fp-small fp-muted" style="max-width:120px;text-align:right">The token needs Zone Settings → Edit</span>';
   const underAttack = level === 'under_attack';
+  const autoClear = !!(await autoClearSites())[zone.id];
   const confirmAll = `data-confirm="Clear everything Cloudflare keeps for ${esc(zone.name)}? Visitors get fresh files; the first visits are slower." data-confirm-label="Clear everything"`;
   return `<div class="fp-stack" style="gap:14px">
     ${back}
@@ -717,6 +1022,7 @@ async function siteView(/** @type {Zone} */ zone) {
         : ''
     }
     ${zone.paused ? `<div class="fp-notice info">${icon('Info')}<div>Cloudflare is paused for this site in your Cloudflare dashboard: visitors reach your server directly.</div></div>` : ''}
+    ${statsHtml()}
     <div class="fp-stack" style="gap:8px">
       <h3>Clear cache</h3>
       <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
@@ -749,8 +1055,32 @@ async function siteView(/** @type {Zone} */ zone) {
               }></button>`
             : noRight,
         )}
+        ${settingRow(
+          'Always Online',
+          'When your server is down, visitors see Cloudflare’s saved copy of your pages',
+          alwaysOnline ? `<button class="fp-switch" role="switch" aria-checked="${alwaysOnline === 'on'}" aria-label="Always Online" data-action="online-${alwaysOnline === 'on' ? 'off' : 'on'}"></button>` : noRight,
+        )}
+        ${
+          browserTtl !== ''
+            ? `<li><div class="fp-item-main" style="gap:6px"><span class="fp-item-title">Browser cache</span><span class="fp-item-sub" style="white-space:normal">How long visitors’ browsers keep files before asking again</span>
+                <select name="ttl" data-action="browser-ttl" aria-label="Browser cache time">${(BROWSER_TTL.some(([v]) => String(v) === browserTtl) ? BROWSER_TTL : [...BROWSER_TTL, [Number(browserTtl), `${browserTtl} s`]])
+                  .map(([v, label]) => `<option value="${v}"${String(v) === browserTtl ? ' selected' : ''}>${label}</option>`)
+                  .join('')}</select></div></li>`
+            : settingRow('Browser cache', 'How long visitors’ browsers keep files before asking again', noRight)
+        }
       </ul>
       ${live ? '' : '<p class="fp-small fp-muted">These take effect once the site is live on Cloudflare.</p>'}
+    </div>
+    ${rulesHtml(zone)}
+    <div class="fp-stack" style="gap:8px">
+      <h3>In FilePilot</h3>
+      <ul class="fp-list">
+        ${settingRow(
+          'Clear after I upload',
+          autoClear ? 'On: files you upload to this site are cleared a few seconds later' : 'Files you upload to this site are cleared by themselves',
+          `<button class="fp-switch" role="switch" aria-checked="${autoClear}" aria-label="Clear after I upload" data-action="autoclear-${autoClear ? 'off' : 'on'}"></button>`,
+        )}
+      </ul>
     </div>
     <div class="fp-stack" style="gap:8px">
       <h3>Files on your servers</h3>
@@ -894,6 +1224,34 @@ FilePilotAPI.registerPanel('sites', {
           level = (r && r.value) || 'under_attack';
           await remember(zone, 'Under attack on', 'Cloudflare panel');
           notice = { kind: 'ok', text: 'Under attack is on: visitors are checked before they reach the site' };
+        } else if (action === 'online-on' || action === 'online-off') {
+          const r = await cf(zone.accountId, `/zones/${zone.id}/settings/always_online`, { method: 'PATCH', body: { value: action === 'online-on' ? 'on' : 'off' } });
+          alwaysOnline = r && r.value === 'on' ? 'on' : 'off';
+          notice = { kind: 'ok', text: alwaysOnline === 'on' ? 'Always Online is on' : 'Always Online is off' };
+        } else if (action === 'browser-ttl') {
+          const ttl = Number(values.ttl);
+          if (!BROWSER_TTL.some(([v]) => v === ttl)) throw new Error('Choose a browser cache time from the list');
+          const r = await cf(zone.accountId, `/zones/${zone.id}/settings/browser_cache_ttl`, { method: 'PATCH', body: { value: ttl } });
+          browserTtl = String(r && r.value !== undefined ? r.value : ttl);
+          notice = { kind: 'ok', text: `Browser cache: ${(BROWSER_TTL.find(([v]) => v === ttl) || [0, ''])[1]}` };
+        } else if (action === 'rule-add') {
+          const folder = folderPath(String(values.rulefolder || ''));
+          await addFolderRule(zone, folder);
+          rulesState = await folderRules(zone);
+          await remember(zone, `Cache everything under ${folder}`, 'Cloudflare panel');
+          notice = { kind: 'ok', text: `Everything under ${folder} is cached now. Clear that folder to start fresh.` };
+        } else if (action.startsWith('rule-remove:')) {
+          await removeFolderRule(zone, action.slice('rule-remove:'.length));
+          rulesState = await folderRules(zone);
+          notice = { kind: 'ok', text: 'That folder is cached as usual again' };
+        } else if (action === 'autoclear-on' || action === 'autoclear-off') {
+          const on = await autoClearSites();
+          on[zone.id] = action === 'autoclear-on';
+          await FilePilotAPI.saveSetting('autoClear', JSON.stringify(on));
+          notice = {
+            kind: 'ok',
+            text: on[zone.id] ? `Files you upload to ${zone.name} are cleared a few seconds later` : `Uploads to ${zone.name} are no longer cleared by themselves`,
+          };
         } else if (action === 'attack-off') {
           const before = (await setting(`level-before-${zone.id}`)) || 'medium';
           const r = await cf(zone.accountId, `/zones/${zone.id}/settings/security_level`, { method: 'PATCH', body: { value: before } });
@@ -904,8 +1262,20 @@ FilePilotAPI.registerPanel('sites', {
       }
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e);
-      const which = action.startsWith('dev-') ? 'pause caching' : action.startsWith('attack-') ? 'switch Under attack' : '';
-      notice = { kind: 'error', text: which && /not allowed/.test(text) ? `The token may not ${which}: give it Zone → Zone Settings → Edit` : text };
+      const which = action.startsWith('dev-')
+        ? 'pause caching'
+        : action.startsWith('attack-')
+          ? 'switch Under attack'
+          : action.startsWith('online-')
+            ? 'switch Always Online'
+            : action === 'browser-ttl'
+              ? 'change the browser cache'
+              : '';
+      const rules = action.startsWith('rule-') && /not allowed/.test(text);
+      notice = {
+        kind: 'error',
+        text: rules ? 'The token may not change cache rules: give it Zone → Cache Rules → Edit' : which && /not allowed/.test(text) ? `The token may not ${which}: give it Zone → Zone Settings → Edit` : text,
+      };
     }
   },
 });
