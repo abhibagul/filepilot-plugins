@@ -2,17 +2,14 @@
 
 ## 1.1.0
 
-- **All your sites**: the plugin lists the sites your token reaches. Choose a main site in Settings, or name a site in a workflow step (`example.com`).
-- **A Cloudflare panel**: each site's status, Clear everything (asks first), clear chosen addresses, Development Mode on or off, and the last clears.
-- **Right-click learns your folders**: the first time in a folder it asks which site it is, then clears the right addresses by itself. Several sites, on several servers.
-- **Folders**: right-click a folder to clear everything under it; also in the panel and the workflow step ("Everything under these folders").
-- **I’m Under Attack** on and off in the panel, back to the security level you had.
-- Up to 100 addresses per request, and when Cloudflare says "too many requests" it waits as asked and tries again.
-- **Command palette**: Clear Cloudflare cache of a site….
-- **Test settings** says which sites the token reaches, or exactly which permission is missing.
-- The token is kept in your system's keychain.
-- Results list the addresses cleared, and any file outside the site's folder.
-- Needs FilePilot 0.7.0. Settings and workflows of 1.0 keep working.
+- **All your sites, in several Cloudflare accounts**: one token per account (the panel → Tokens), sites listed together and grouped by account; each site uses the token that reaches it.
+- **A panel that holds many sites**: a list with search; a page per site (clear everything, pages or a folder; pause caching; Under attack; last clears); a table of every site when the panel is opened in a tab.
+- **Right-click finds the site by itself**: from the connection's website (connection settings → Website), from the site's name in the path (shared hosting), or a folder it learned. Two connections with the same folder never mix up. Folders clear everything under them.
+- **Not live yet** is explained: a site whose nameservers don't point to Cloudflare yet.
+- **Test settings** says what each token reaches, or which permission is missing.
+- Up to 100 addresses per request, and when Cloudflare says "too many requests" it waits and tries again.
+- Tokens are kept in your system's keychain.
+- Needs FilePilot 0.7.0. Your token, main site and workflows of 1.0 keep working.
 
 ## 1.0.0
 

@@ -2,7 +2,7 @@
   "id": "com.filepilot.cloudflare",
   "name": "Cloudflare",
   "version": "1.1.0",
-  "description": "Clear Cloudflare's cache after you upload: for all your sites, from workflows, the right-click menu, the command palette and its own panel.",
+  "description": "Clear Cloudflare's cache after you upload, for all your sites in one or several Cloudflare accounts: right-click files, a panel of your sites, workflows and the command palette.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/cloudflare",
   "entry": "index.js",
