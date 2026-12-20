@@ -31,6 +31,8 @@ node scripts/build-plugins.mjs            # dist/<id>-<version>.zip and their re
 node scripts/validate-registry.mjs --local  # check the entries against dist/ before release
 ```
 
+To try the catalogue before publishing it, run `node scripts/serve-local.mjs` and, in FilePilot started with `npm run tauri dev`, set **Plugins → ⋯ → Plugin catalogue…** to `http://127.0.0.1:8787/registry.json` (development builds only; released FilePilot takes https catalogues only).
+
 Raise `version` in the plugin's `manifest.json` for every change. Then publish a GitHub release named `<folder>-v<version>` (for example `cloudflare-v1.0.1`) with the zip from `dist/` attached, and merge the registry change after the release exists, because FilePilot and the `validate` check download from the release.
 
 FilePilot reads `https://raw.githubusercontent.com/abhibagul/filepilot-plugins/main/registry.json`.
