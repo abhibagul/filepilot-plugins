@@ -204,7 +204,7 @@ test('panel: connect with a token, see the sites, clear everything, Development 
   assert.match(html, /Development Mode is on/);
   assert.match(html, /Turn off/);
   ({ html } = await plugin.panelAction('sites', 'save-folder', { address: 'https://blog.example.net', root: '/srv/blog/' }));
-  assert.match(html, /Saved: right-click files in that folder/);
+  assert.match(html, /Saved: right-click files or folders there/);
   assert.deepEqual(JSON.parse(plugin.record.settings.sites)[BLOG], { address: 'https://blog.example.net', root: '/srv/blog', server: null });
 });
 

@@ -519,7 +519,7 @@ FilePilotAPI.registerPanel('sites', {
       <details${folder.address ? '' : ' open'}>
         <summary>Right-click menu for this site</summary>
         <div class="fp-stack">
-          <p class="fp-small fp-soft">Right-click files in the site’s folder on your server → <b>Clear Cloudflare cache for these files</b> clears their addresses.</p>
+          <p class="fp-small fp-soft">Right-click files or folders in the site’s folder on your server → <b>Clear from Cloudflare cache</b>: a file clears its address, a folder everything under it.</p>
           <div class="fp-field"><label>Website address</label><input name="address" value="${esc(folder.address || `https://${zone.name}`)}"></div>
           <div class="fp-field"><label>Server folder of the site</label><input name="root" value="${esc(folder.root || '')}" placeholder="/var/www/html"><span class="fp-hint">${
             folder.server ? `On ${esc(folder.server)}. ` : ''
@@ -570,7 +570,7 @@ FilePilotAPI.registerPanel('sites', {
           if (address && !/^https?:\/\/[^/\s]+/i.test(address)) throw new Error('The website address starts with https://');
           const old = (await siteFolders())[zone.id] || {};
           await saveSiteFolder(zone.id, { address, root: norm(String(values.root || '')), server: old.server || null });
-          notice = { kind: 'ok', text: 'Saved: right-click files in that folder to clear their addresses' };
+          notice = { kind: 'ok', text: 'Saved: right-click files or folders there to clear them' };
         } else if (action === 'dev-on' || action === 'dev-off') {
           const r = await cf(`/zones/${zone.id}/settings/development_mode`, { method: 'PATCH', body: { value: action === 'dev-on' ? 'on' : 'off' } });
           devMode = r && r.value === 'on' ? 'on' : 'off';

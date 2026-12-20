@@ -9,7 +9,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/cloudflare",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/cloudflare-v1.1.0/com.filepilot.cloudflare-1.1.0.zip",
-      "sha256": "ca6eb4f59a77643418759248cb8d21eb9fafac7a4d8bdb45e8e6844a0964e295",
+      "sha256": "e75e9230f43d9f4ed96114d70e97db6fa6bfe7973029714a7947feaa7f05d0a6",
       "tags": [
         "websites",
         "cdn",
