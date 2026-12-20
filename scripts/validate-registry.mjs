@@ -29,6 +29,10 @@ for (const p of registry.plugins) {
   if (!p.name || !p.version) { fail(id, 'name and version are required'); continue; }
   if (!/^https:\/\//.test(p.download ?? '')) { fail(id, 'download must be an https:// URL'); continue; }
   if (!/^[0-9a-f]{64}$/i.test(p.sha256 ?? '')) { fail(id, 'sha256 must be 64 hex characters'); continue; }
+  // FilePilot shows only a small SVG or PNG given in the entry itself.
+  if (p.icon !== undefined && !(typeof p.icon === 'string' && p.icon.length <= 100_000 && /^data:image\/(svg\+xml|png);base64,[A-Za-z0-9+/]+=*$/.test(p.icon))) {
+    fail(id, 'icon must be a data:image/svg+xml or data:image/png base64 address of at most 100 KB'); continue;
+  }
 
   let bytes;
   const built = new URL(`../dist/${p.id}-${p.version}.zip`, import.meta.url);

@@ -18,6 +18,9 @@ async function load(folder, { settings = {}, http } = {}) {
     registerCommand: (id, fn) => (registered.commands[id] = fn),
     registerPreview: (id, fn) => (registered.previews[id] = fn),
     registerSetting: (key) => registered.settings.push(key),
+    registerCheck: () => {},
+    registerPanel: () => {},
+    refreshPanel: () => {},
     getSetting: async (key) => settings[key] ?? null,
     saveSetting: async () => {},
     log: () => {},
@@ -28,7 +31,7 @@ async function load(folder, { settings = {}, http } = {}) {
     },
   };
   const module = { exports: {} };
-  vm.runInNewContext(code, { FilePilotAPI, module, URL, Blob, Number, Math, String, JSON, Object, Error, Promise });
+  vm.runInNewContext(code, { FilePilotAPI, module, URL, Blob, Number, Math, String, JSON, Object, Error, Promise, Date });
   // Every contribution in the manifest has code, and nothing else is registered.
   for (const kind of ['steps', 'commands', 'previews']) {
     const declared = (manifest.contributes?.[kind] ?? []).map((x) => x.id).sort();
@@ -51,40 +54,7 @@ test('manifests: ids, versions, permissions', async () => {
   }
 });
 
-test('cloudflare: clears everything, or addresses in batches of 30', async () => {
-  const { registered, requests } = await load('cloudflare', { settings: { token: 't0k', zone: 'a'.repeat(32) } });
-  assert.equal(await registered.steps.purge({ what: 'everything' }, ctx()), 'Cleared everything');
-  assert.equal(requests[0].url, `https://api.cloudflare.com/client/v4/zones/${'a'.repeat(32)}/purge_cache`);
-  assert.equal(requests[0].headers.Authorization, 'Bearer t0k');
-  assert.deepEqual(requests[0].json, { purge_everything: true });
-  const urls = Array.from({ length: 31 }, (_, i) => `https://example.com/${i}.css`).join('\n');
-  assert.equal(await registered.steps.purge({ what: 'urls', urls: `${urls}\nnot-a-url` }, ctx()), 'Cleared 31 address(es)');
-  assert.equal(requests[1].json.files.length, 30);
-  assert.equal(requests[2].json.files.length, 1);
-});
-
-test('cloudflare: file addresses from the website settings', async () => {
-  const { registered, requests, helpers } = await load('cloudflare', {
-    settings: { token: 't', zone: 'b'.repeat(32), site: 'https://example.com/', root: '/var/www/html' },
-  });
-  assert.equal(helpers.urlOf('https://example.com', '/var/www/html', '/var/www/html/css/a b.css'), 'https://example.com/css/a%20b.css');
-  assert.equal(helpers.urlOf('https://example.com', '/var/www/html', '/etc/passwd'), null);
-  await registered.commands['purge-files']({ files: [{ name: 'a.css', path: '/var/www/html/a.css', isDir: false }] });
-  assert.deepEqual(requests[0].json, { files: ['https://example.com/a.css'] });
-  await assert.rejects(registered.commands['purge-files']({ files: [{ name: 'x', path: '/tmp/x', isDir: false }] }), /not inside the website folder/);
-});
-
-test('cloudflare: says what is wrong', async () => {
-  const noToken = await load('cloudflare', { settings: { zone: 'a'.repeat(32) } });
-  await assert.rejects(noToken.registered.steps.purge({ what: 'everything' }, ctx()), /API token/);
-  const badZone = await load('cloudflare', { settings: { token: 't', zone: 'nope' } });
-  await assert.rejects(badZone.registered.steps.purge({ what: 'everything' }, ctx()), /zone ID/);
-  const refused = await load('cloudflare', {
-    settings: { token: 't', zone: 'a'.repeat(32) },
-    http: () => ({ status: 403, ok: false, headers: {}, body: '{"success":false,"errors":[{"message":"Authentication error"}]}' }),
-  });
-  await assert.rejects(refused.registered.steps.purge({ what: 'everything' }, ctx()), /Cloudflare: Authentication error/);
-});
+// Cloudflare: scripts/tests/cloudflare.test.mjs (it runs in the plugin test harness).
 
 test('chat: each service gets its own format', async () => {
   const { registered, requests, helpers } = await load('chat-notify', { settings: { slack: 'https://hooks.slack.com/services/x' } });

@@ -76,7 +76,11 @@ function adds(m) {
   return [
     ...(m.protocol ? [`Add ${m.protocol.name || m.protocol.scheme} connections`] : []),
     ...(c.steps || []).map((s) => `Workflow step “${s.title}”`),
-    ...(c.commands || []).map((s) => `“${s.title}” in the right-click menu`),
+    ...(m.panels || []).map((p) => `Panel “${p.title}”`),
+    ...(c.commands || []).map((s) => {
+      const where = s.where || ['file-menu'];
+      return `“${s.title}” ${where.includes('file-menu') ? 'in the right-click menu' : 'in the command palette'}`;
+    }),
     ...(c.previews || []).map((p) => `Previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`),
   ];
 }
@@ -87,7 +91,14 @@ const registry = JSON.parse(await readFile(registryPath, 'utf8'));
 for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
   const dir = join(pluginsDir, folder);
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
-  const names = (await readdir(dir)).filter((n) => /\.(json|js|md)$/.test(n)).sort();
+  const names = (await readdir(dir)).filter((n) => /\.(json|js|md|svg|png)$/.test(n)).sort();
+  // Its icon for the catalogue (shown before it is installed): the file the manifest names.
+  let icon;
+  if (/\.(svg|png)$/i.test(manifest.icon || '') && names.includes(manifest.icon)) {
+    const data = await readFile(join(dir, manifest.icon));
+    if (data.length > 64 * 1024) throw new Error(`${folder}/${manifest.icon} is larger than 64 KB`);
+    icon = `data:${manifest.icon.endsWith('.png') ? 'image/png' : 'image/svg+xml'};base64,${data.toString('base64')}`;
+  }
   const bytes = zip(await Promise.all(names.map(async (n) => [n, await readFile(join(dir, n))])));
   const file = `${manifest.id}-${manifest.version}.zip`;
   await writeFile(join(distDir, file), bytes);
@@ -104,6 +115,7 @@ for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter
     min_app_version: manifest.min_app_version,
     permissions: manifest.permissions || [],
     adds: adds(manifest),
+    ...(icon ? { icon } : {}),
     verified: true,
   };
   registry.plugins = [...registry.plugins.filter((p) => p.id !== entry.id), entry];

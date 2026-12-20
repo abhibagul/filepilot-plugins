@@ -1,0 +1,369 @@
+// A copy of the plugin starter's test harness (filepilot-ftp-client/packages/plugin-starter/test/harness.mjs):
+// it runs a plugin the way FilePilot does. Keep it in step with the app's copy.
+// Load the plugin the way FilePilot does (its code with a FilePilotAPI
+// object, nothing else) and run its steps, commands, previews, panels and
+// connection type against files in memory. The same rules as in FilePilot:
+// permissions, only the files a step or command was given, settings with
+// their defaults, and the shapes FilePilot expects back.
+//
+//   const plugin = await loadPlugin({ files: { '/docs/a.txt': 'hello' } });
+//   await plugin.runStep('count-lines', { file: plugin.place('/docs/a.txt') });
+//
+// test/harness.test.mjs shows each part, with the plugin in test/fixtures.
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
+
+const root = new URL('../', import.meta.url);
+
+const ENTRY_TYPES = ['file', 'directory', 'symlink', 'other'];
+
+/** A listing entry as FilePilot reads it, or an error saying what is wrong. */
+function checkEntry(e, where) {
+  const bad = (why) => new Error(`${where}: ${why} (got ${JSON.stringify(e)})`);
+  if (!e || typeof e !== 'object') throw bad('an entry must be an object');
+  if (typeof e.name !== 'string' || !e.name) throw bad('"name" must be text');
+  if (typeof e.path !== 'string' || !e.path) throw bad('"path" must be the full path');
+  if (!ENTRY_TYPES.includes(e.entry_type)) throw bad(`"entry_type" must be one of ${ENTRY_TYPES.join(', ')}`);
+  if (e.size != null && (typeof e.size !== 'number' || e.size < 0 || !Number.isInteger(e.size))) throw bad('"size" must be a whole number of bytes');
+  if (e.modified != null && Number.isNaN(Date.parse(e.modified))) throw bad('"modified" must be a date like new Date().toISOString()');
+  // A plain copy: the plugin's objects come from its sandbox (another realm),
+  // which assert.deepEqual would tell apart.
+  return { ...e };
+}
+
+const norm = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+const parentOf = (p) => norm(p).replace(/\/[^/]*$/, '') || '/';
+const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${norm(folder)}/`);
+
+/**
+ * @param {{
+ *   files?: Record<string, string | Uint8Array>,
+ *   settings?: Record<string, string>,
+ *   http?: (url: string, options: object) => Promise<object> | object,
+ *   ssh?: (command: string) => Promise<string> | string,
+ * }} [options]
+ */
+export async function loadPlugin({ files = {}, settings = {}, http, ssh, dir } = {}) {
+  // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
+  const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
+  const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
+  const manifest = JSON.parse(await readFile(new URL('manifest.json', folder), 'utf8'));
+  const code = await readFile(new URL(manifest.entry || 'index.js', folder), 'utf8');
+  const permissions = new Set(manifest.permissions || []);
+  const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), settings: new Map(), protocol: null, check: null };
+  // Settings listed in manifest.json come first; the code may add more.
+  for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings } };
+  const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
+  const need = (p, what) => {
+    if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
+  };
+
+  const FilePilotAPI = Object.freeze({
+    registerStep: (id, fn) => registered.steps.set(id, fn),
+    registerCommand: (id, fn) => registered.commands.set(id, fn),
+    registerPreview: (id, fn) => registered.previews.set(id, fn),
+    registerPanel: (id, options) => registered.panels.set(id, options),
+    registerProtocol: (scheme, handler) => (registered.protocol = { scheme, handler }),
+    registerSetting: (key, options) => registered.settings.set(key, options),
+    registerCheck: (fn) => {
+      if (typeof fn !== 'function') throw new Error('registerCheck needs a function');
+      registered.check = fn;
+    },
+    refreshPanel: () => {},
+    // The saved value, else the default the settings form shows, else null.
+    getSetting: async (key) => record.settings[key] ?? (registered.settings.get(key)?.default != null ? String(registered.settings.get(key).default) : null),
+    saveSetting: async (key, value) => void (record.settings[key] = String(value)),
+    notify: async (title, body) => void record.notifications.push({ title, body }),
+    log: (level, message) => void record.logs.push(`${level}: ${message}`),
+    http: async (url, options = {}) => {
+      need('network', 'use the internet');
+      record.requests.push({ url, ...options });
+      const r = http ? await http(url, options) : { status: 200, body: '' };
+      return { status: 200, ok: (r.status ?? 200) < 400, headers: {}, body: '', ...r };
+    },
+  });
+  // What a plugin has in FilePilot: the language, FilePilotAPI, and (with
+  // "network") fetch. No require, no file system, no process.
+  const sandbox = { FilePilotAPI, console, TextEncoder, TextDecoder, URL, URLSearchParams, setTimeout, clearTimeout, atob, btoa };
+  if (permissions.has('network')) sandbox.fetch = fetch;
+  vm.runInNewContext(code, sandbox, { filename: manifest.entry || 'index.js' });
+
+  // Everything in the manifest has code, and the code adds nothing it does not list.
+  const c = manifest.contributes || {};
+  const lists = [
+    ['contributes.steps', c.steps, registered.steps],
+    ['contributes.commands', c.commands, registered.commands],
+    ['contributes.previews', c.previews, registered.previews],
+    ['panels', manifest.panels, registered.panels],
+  ];
+  for (const [kind, list, map] of lists) {
+    const listed = (list || []).map((x) => x.id).sort();
+    const coded = [...map.keys()].sort();
+    if (JSON.stringify(listed) !== JSON.stringify(coded)) {
+      throw new Error(`${kind} in manifest.json (${listed.join(', ') || 'none'}) and the code (${coded.join(', ') || 'none'}) differ`);
+    }
+  }
+  if (!!manifest.protocol !== !!registered.protocol || (manifest.protocol && manifest.protocol.scheme !== registered.protocol.scheme)) {
+    throw new Error(
+      `protocol in manifest.json (${manifest.protocol?.scheme ?? 'none'}) and registerProtocol in the code (${registered.protocol?.scheme ?? 'none'}) differ`,
+    );
+  }
+
+  /**
+   * The context of one run: it may only touch the places it was given.
+   * `run.answers`: what the person answers ctx.ask (null: cancels);
+   * `run.stopAfter`: Stop is pressed after that many progress reports.
+   */
+  const context = (places, extra, sshServer = null, run = {}) => {
+    const log = [];
+    const progress = [];
+    const asked = [];
+    let stopped = false;
+    const notStopped = () => {
+      if (stopped) throw new Error('Stopped');
+    };
+    const ctx = Object.freeze({
+      ...extra,
+      log: async (m) => void log.push(String(m)),
+      progress: async (done, total, text) => {
+        progress.push({ done: Number(done) || 0, total: Number(total) || 0, text: text == null ? '' : String(text) });
+        if (run.stopAfter !== undefined && progress.length > run.stopAfter) stopped = true;
+        return !stopped;
+      },
+      ...(run.command
+        ? {
+            ask: async (form) => {
+              if (!form || !Array.isArray(form.fields)) throw new Error('ctx.ask needs { title, fields: [...] }');
+              asked.push(form);
+              if (run.answers === null) return null;
+              // Defaults for what the test does not answer, as the dialog starts with them.
+              const values = {};
+              for (const f of form.fields) values[f.key] = f.default ?? (f.type === 'toggle' ? false : '');
+              return { ...values, ...(run.answers || {}) };
+            },
+          }
+        : {
+            ask: async () => {
+              throw new Error(`${manifest.name} can only ask questions in a command you started (workflow steps have fields instead)`);
+            },
+          }),
+      readFile: async (path) => {
+        notStopped();
+        need('files:read', 'read files');
+        if (!places.some((p) => (p.kind === 'file' ? norm(p.path) === norm(path) : within(p.path, path)))) {
+          throw new Error(`${manifest.name} may only read the files it was given, not ${path}`);
+        }
+        const bytes = store.get(norm(path));
+        if (!bytes) throw new Error(`No such file: ${path}`);
+        return bytes;
+      },
+      readText: async (path) => new TextDecoder().decode(await ctx.readFile(path)),
+      writeFile: async (path, data) => {
+        notStopped();
+        need('files:write', 'save files');
+        if (!places.some((p) => (p.kind === 'folder' ? within(p.path, path) : norm(parentOf(p.path)) === norm(parentOf(path))))) {
+          throw new Error(`${manifest.name} may only save files next to the files it was given, not ${path}`);
+        }
+        const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+        store.set(norm(path), bytes);
+        record.written[norm(path)] = bytes;
+      },
+      ssh: async (command) => {
+        notStopped();
+        need('ssh', 'run SSH commands');
+        if (!sshServer) throw new Error(`${manifest.name} was given no server to run commands on`);
+        record.commands.push(command);
+        return ssh ? ssh(command) : '';
+      },
+    });
+    return { ctx, log, progress, asked };
+  };
+
+  const message = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? r : (r.message ?? r.title));
+  /** What FilePilot keeps of a result (a plain copy: the plugin's objects come from its sandbox). */
+  const outcome = (r) => (r === undefined || r === null ? undefined : typeof r === 'string' ? { message: r } : JSON.parse(JSON.stringify(r)));
+
+  return {
+    manifest,
+    registered,
+    record,
+    /** A "location" value, as a step receives it. */
+    place: (path, server = null) => ({ path, server }),
+
+    /** Run a step with its values; { message, log }. A test run only calls steps with "changes": false. */
+    async runStep(id, params = {}, { testRun = false } = {}) {
+      const def = (c.steps || []).find((s) => s.id === id);
+      if (testRun && def?.changes !== false) throw new Error(`FilePilot does not call “${id}” in test runs: it does not say "changes": false`);
+      const places = [];
+      let sshServer = null;
+      for (const f of def?.fields || []) {
+        const v = params[f.key];
+        if (f.type === 'location' && v) {
+          if (f.pick !== 'folder') places.push({ path: v.path, kind: 'file' });
+          if (f.pick !== 'file') places.push({ path: v.path, kind: 'folder' });
+        }
+        if (f.type === 'connection' && v) sshServer ??= v;
+      }
+      const { ctx, log, progress } = context(places, { testRun }, sshServer);
+      const r = await registered.steps.get(id)(params, ctx);
+      return { message: message(r), outcome: outcome(r), log, progress };
+    },
+
+    /**
+     * Run a command on files (paths, or { path, isDir }). `answers`: what the
+     * person answers its question (null: cancels); `stopAfter`: press Stop
+     * after that many progress reports. { message, outcome, log, progress, asked }.
+     */
+    async runCommand(id, files, { server = null, answers, stopAfter } = {}) {
+      const list = files.map((f) => (typeof f === 'string' ? { path: f, isDir: false } : f)).map((f) => ({ name: f.path.split('/').pop(), ...f }));
+      const places = list.map((f) => ({ path: f.path, kind: f.isDir ? 'folder' : 'file' }));
+      const { ctx, log, progress, asked } = context(places, { files: list, server }, server, { command: true, answers, stopAfter });
+      const r = await registered.commands.get(id)(ctx);
+      return { message: message(r), outcome: outcome(r), log, progress, asked };
+    },
+
+    /** Press Test settings: { ok, message, details } (a thrown error is a failed test). */
+    async check() {
+      if (!registered.check) throw new Error('The plugin has no registerCheck');
+      try {
+        const r = await registered.check();
+        if (r === undefined || r === null) return { ok: true, message: 'Everything works', details: [] };
+        if (typeof r === 'string') return { ok: true, message: r, details: [] };
+        return { ok: r.ok !== false, message: r.message ?? '', details: Array.from(r.details || [], String) };
+      } catch (e) {
+        return { ok: false, message: e && e.message ? e.message : String(e), details: [] };
+      }
+    },
+
+    /** The choices of a "select" setting, as its list shows them (also when the plugin fills them in). */
+    async settingChoices(key) {
+      const o = registered.settings.get(key);
+      if (!o) throw new Error(`No setting ${key}`);
+      const list = typeof o.options === 'function' ? await o.options() : o.options || [];
+      // Array.from: a plain array of this side (the plugin's comes from its sandbox).
+      return Array.from(list, (c) => (c && typeof c === 'object' ? { value: String(c.value), label: String(c.label ?? c.value) } : { value: String(c), label: String(c) }));
+    },
+
+    /** The settings the user sees (manifest.json and registerSetting). */
+    settings: () =>
+      [...registered.settings.entries()].map(([key, o]) => ({
+        key,
+        label: o.label ?? key,
+        type: o.type ?? 'text',
+        default: o.default,
+        required: o.required === true,
+        help: o.help,
+        group: o.group,
+      })),
+    /** Fill in a setting, as the user does on the plugin's page. */
+    setSetting: (key, value) => void (record.settings[key] = String(value)),
+
+    /** The HTML a panel shows now. */
+    async renderPanel(id) {
+      const panel = registered.panels.get(id);
+      if (!panel) throw new Error(`No panel ${id}`);
+      if (typeof panel.render !== 'function') throw new Error(`The panel ${id} has no render()`);
+      const html = await panel.render();
+      if (typeof html !== 'string') throw new Error('render() must return an HTML string');
+      return html;
+    },
+
+    /**
+     * Click a button with data-action="<action>" in a panel, with the
+     * panel's inputs by name. { redraw, html }: the panel as drawn after.
+     */
+    async panelAction(id, action, values = {}) {
+      const panel = registered.panels.get(id);
+      if (!panel) throw new Error(`No panel ${id}`);
+      const r = typeof panel.onAction === 'function' ? await panel.onAction(action, values) : false;
+      const redraw = typeof panel.onAction === 'function' && r !== false;
+      return { redraw, html: redraw ? await this.renderPanel(id) : undefined };
+    },
+
+    /**
+     * Open a connection of the plugin's type, as FilePilot does for a saved
+     * connection, and use it with the calls FilePilot makes.
+     */
+    async connect(config = {}) {
+      if (!registered.protocol) throw new Error('This plugin has not registered a connection type');
+      const h = registered.protocol.handler;
+      const need = (name) => {
+        if (typeof h[name] !== 'function') throw new Error(`The plugin does not support ${name}`);
+        return h[name].bind(h);
+      };
+      const r = (await need('connect')({ host: '', port: null, username: null, credential_id: null, options: {}, ...config })) || {};
+      return {
+        capabilities: { ...(r.capabilities ?? {}) },
+        async list(path) {
+          const entries = await need('listDir')(path);
+          if (!Array.isArray(entries)) throw new Error('listDir must return a list of entries');
+          return Array.from(entries, (e, i) => checkEntry(e, `listDir('${path}')[${i}]`));
+        },
+        stat: async (path) => checkEntry(await need('stat')(path), `stat('${path}')`),
+        /** The whole file (from `offset`), through onChunk and onEnd. */
+        async read(path, offset = 0) {
+          const read = need('readFile');
+          const chunks = [];
+          await new Promise((resolve, reject) => {
+            let done = false;
+            const finish = (fn, v) => {
+              if (!done) {
+                done = true;
+                fn(v);
+              }
+            };
+            // Like FilePilot: bytes (a Uint8Array, also from the plugin's realm) or a list of numbers.
+            const onChunk = async (chunk) => {
+              if (!ArrayBuffer.isView(chunk) && !Array.isArray(chunk)) throw new Error('readFile must send chunks of bytes (Uint8Array)');
+              chunks.push(Uint8Array.from(/** @type {ArrayLike<number>} */ (chunk)));
+            };
+            try {
+              const p = read(path, offset, onChunk, () => finish(resolve), (e) => finish(reject, e instanceof Error ? e : new Error(String(e))));
+              if (p && typeof p.then === 'function') p.catch((e) => finish(reject, e));
+            } catch (e) {
+              finish(reject, e);
+            }
+            // A read that never ends would hang FilePilot's transfer.
+            setTimeout(() => finish(reject, new Error(`readFile('${path}') did not call onEnd or onError within 5 s`)), 5000).unref?.();
+          });
+          const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+          let at = 0;
+          for (const c of chunks) {
+            out.set(c, at);
+            at += c.length;
+          }
+          return out;
+        },
+        readText: async function (path) {
+          return new TextDecoder().decode(await this.read(path));
+        },
+        /** Upload `data` in chunks of `chunkSize` bytes. */
+        async write(path, data, { offset = 0, chunkSize = 64 * 1024 } = {}) {
+          const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+          const session = await need('writeFileStart')(path, offset, bytes.length);
+          if (!session || typeof session.writeChunk !== 'function') throw new Error('writeFileStart must return { writeChunk, writeEnd }');
+          for (let i = 0; i < bytes.length; i += chunkSize) await session.writeChunk(bytes.slice(i, i + chunkSize));
+          if (typeof session.writeEnd === 'function') await session.writeEnd();
+        },
+        mkdir: (path, recursive = false) => need('mkdir')(path, recursive),
+        rmdir: (path, recursive = false) => need('rmdir')(path, recursive),
+        delete: (path) => need('deleteFile')(path),
+        rename: (from, to) => need('rename')(from, to),
+        disconnect: async () => {
+          if (typeof h.disconnect === 'function') await h.disconnect();
+        },
+      };
+    },
+
+    /** The HTML a preview shows for a file. */
+    async renderPreview(id, path) {
+      need('files:read', 'show previews');
+      const bytes = store.get(norm(path)) ?? new Uint8Array();
+      const html = await registered.previews.get(id)({ name: path.split('/').pop(), path, size: bytes.length, bytes, text: () => new TextDecoder().decode(bytes) });
+      if (typeof html !== 'string') throw new Error('A preview must return an HTML string');
+      return html;
+    },
+  };
+}
