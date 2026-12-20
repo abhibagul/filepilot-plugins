@@ -4,18 +4,24 @@ Clears Cloudflare's cache after you upload, so visitors get your new files inste
 
 ## What it adds
 
-- **The Cloudflare panel** (its logo in the left bar): all your sites, grouped by Cloudflare account, with a search box. Click a site for its page:
-  - its traffic over the last 7 days: requests, how much came from Cloudflare's cache, data saved, threats stopped;
-  - clear everything, some pages or a folder;
-  - pause caching while you work (Development Mode), **Under attack**, **Always Online**, and how long browsers keep files;
-  - **cache everything in a folder** (HTML too, which Cloudflare normally skips);
-  - **Clear after I upload**: files you upload to the site are cleared by themselves a few seconds later;
-  - the last clears.
+- **The Cloudflare panel** (its logo in the left bar): your sites, grouped by Cloudflare account, with a search box. Click a site for three tabs:
+  - **Clear**: everything, some pages, or a folder;
+  - **Settings**: on Cloudflare (pause caching, Under attack, Always Online, browser cache time, folders cached whole) and in FilePilot (clear after changes, warm up, www. and non-www, versioned copies, production site). Point at a setting's name for what it does;
+  - **Activity**: traffic of the last 7 days, the last clears, the folders it learned.
   Open the panel in a tab (↗) for a table of every site.
-- **Right-click → Check Cloudflare cache status**: is the file cached (HIT), not yet (MISS), or never (DYNAMIC, BYPASS), and why, in plain words.
-- **Right-click → Clear from Cloudflare cache** on files or folders on your server: a file clears its own address, a folder everything under it. FilePilot finds the site by itself (below).
+- **Right-click → Clear from Cloudflare cache** on files or folders on your server, and **Check Cloudflare cache status**.
+- **Clear after changes** (per site): files you upload, delete or rename are cleared by themselves a few seconds later; a renamed file at its old address.
+- **Workflow blocks**: Clear Cloudflare cache; Clear Cloudflare cache of changed files (what earlier steps copied, synced, wrote, deleted or renamed); Warm up Cloudflare cache; Check Cloudflare cache status; Check the site is live on Cloudflare; Pause Cloudflare caching; Cloudflare Under attack mode; Cloudflare Always Online; Cloudflare browser cache time; Cache everything in a folder.
 - **Command palette → Clear Cloudflare cache of a site…**
-- **Workflow step “Clear Cloudflare cache”**: everything, some addresses, or everything under some folders, for any of your sites. Put it after a Sync or Copy step in a deploy workflow.
+
+## What a clear includes
+
+Visitors reach a page by more than one address, so a clear covers them:
+
+- a folder's index page by the folder's address too: `/blog/index.html` also clears `/blog/` and `/blog`;
+- `example.com` and `www.example.com` together (Settings → www. and non-www, on by default);
+- with **Versioned copies** on, `style.css?v=3` and other query-string copies too;
+- with **Warm up after clearing** on, the cleared pages are loaded again right away (after Clear everything: the home page and up to 30 pages of the sitemap), so the first visitor gets them quickly.
 
 ## Setting up
 
@@ -37,7 +43,7 @@ FilePilot keeps tokens in your system's keychain, encrypted with your master pas
 ## Permissions
 
 - **Connect to the internet**: to `api.cloudflare.com`, and to your own sites' addresses when you check a file's cache status.
-- **Know which files you upload**: their paths and web addresses after an upload, to clear them for the sites where you switched on **Clear after I upload**. It is told nothing else, and nothing happens for other sites.
+- **Know which files you upload, delete or rename**: their paths and web addresses after the change (never their contents), to clear them for the sites where you switched on **Clear after changes**, and for the workflow block that clears what a workflow changed. Nothing happens for other sites.
 
 It reads no files: it only uses their names and addresses.
 
@@ -51,4 +57,5 @@ It reads no files: it only uses their names and addresses.
 | No token reaches example.org | Add the site to a token's Zone Resources, or add a token for its account. |
 | The token needs Zone Settings → Edit | Add that permission to pause caching and switch Under attack. |
 | Cache everything in a folder: “give the token Zone → Cache Rules → Edit” | Add that permission. FilePilot adds and removes only its own rules; your other cache rules stay. |
+| “Token … no longer works” soon after FilePilot starts | That token was revoked or expired: Cloudflare panel → Tokens, remove it and add a new one. |
 | Cloudflare is limiting requests | Cloudflare limits how often the cache can be cleared (the free plan: about 5 times a minute after the first 25). FilePilot waits and tries again a few times. |

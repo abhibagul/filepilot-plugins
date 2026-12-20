@@ -53,6 +53,308 @@
             "type": "text",
             "placeholder": "example.com",
             "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "warm",
+            "label": "Warm up after clearing",
+            "type": "toggle",
+            "help": "Loads the cleared pages again, so the first visitor gets them quickly."
+          }
+        ]
+      },
+      {
+        "id": "purge-changed",
+        "title": "Clear Cloudflare cache of changed files",
+        "description": "Clears what earlier steps of this workflow copied, synced, wrote, deleted or renamed on your servers, on the sites they belong to. Put it after a Sync or Copy step.",
+        "group": "Server",
+        "icon": "RefreshCcw",
+        "summary": "Clear Cloudflare cache of the files changed so far",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Only this site (optional)",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Empty: every site the changed files belong to."
+          },
+          {
+            "key": "warm",
+            "label": "Warm up after clearing",
+            "type": "toggle",
+            "help": "Loads the cleared pages again, so the first visitor gets them quickly."
+          }
+        ]
+      },
+      {
+        "id": "warm-up",
+        "title": "Warm up Cloudflare cache",
+        "description": "Loads pages so Cloudflare keeps fresh copies and the first visitor gets them quickly.",
+        "group": "Server",
+        "icon": "Timer",
+        "summary": "Warm up {zone} ({pages})",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "pages",
+            "label": "Pages",
+            "type": "select",
+            "default": "sitemap",
+            "options": [
+              {
+                "value": "sitemap",
+                "label": "The home page and the sitemap’s pages"
+              },
+              {
+                "value": "urls",
+                "label": "These addresses"
+              }
+            ]
+          },
+          {
+            "key": "urls",
+            "label": "Addresses, one per line",
+            "type": "textarea",
+            "placeholder": "https://example.com/",
+            "help": "Only for “These addresses”. Up to 30."
+          }
+        ]
+      },
+      {
+        "id": "check-cache",
+        "title": "Check Cloudflare cache status",
+        "description": "Says for each address whether Cloudflare has it cached (HIT) or not, and why.",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "changes": false,
+        "summary": "Check the Cloudflare cache status of {urls}",
+        "fields": [
+          {
+            "key": "urls",
+            "label": "Addresses, one per line",
+            "type": "textarea",
+            "placeholder": "https://example.com/css/site.css",
+            "required": true
+          },
+          {
+            "key": "strict",
+            "label": "Fail the run when one is not cached",
+            "type": "toggle"
+          }
+        ]
+      },
+      {
+        "id": "check-live",
+        "title": "Check the site is live on Cloudflare",
+        "description": "Stops the workflow when the site is not live on Cloudflare (nameservers not switched, paused) or no token reaches it. Put it before a deploy.",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "changes": false,
+        "summary": "Check {zone} is live on Cloudflare",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          }
+        ]
+      },
+      {
+        "id": "dev-mode",
+        "title": "Pause Cloudflare caching",
+        "description": "Development Mode: Cloudflare stops caching for 3 hours, so changes show at once. Turn it off again when you are done.",
+        "group": "Server",
+        "icon": "Timer",
+        "summary": "Pause caching on {zone}: {mode}",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "mode",
+            "label": "Pause caching",
+            "type": "select",
+            "default": "on",
+            "options": [
+              {
+                "value": "on",
+                "label": "On (pause for 3 hours)"
+              },
+              {
+                "value": "off",
+                "label": "Off (cache again)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "under-attack",
+        "title": "Cloudflare Under attack mode",
+        "description": "Visitors see a check page first, while a site is flooded. Off goes back to the security level before.",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "summary": "Under attack on {zone}: {mode}",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "mode",
+            "label": "Under attack",
+            "type": "select",
+            "default": "on",
+            "options": [
+              {
+                "value": "on",
+                "label": "On"
+              },
+              {
+                "value": "off",
+                "label": "Off"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "always-online",
+        "title": "Cloudflare Always Online",
+        "description": "When your server is down, visitors see Cloudflare’s saved copy of your pages.",
+        "group": "Server",
+        "icon": "Globe",
+        "summary": "Always Online on {zone}: {mode}",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "mode",
+            "label": "Always Online",
+            "type": "select",
+            "default": "on",
+            "options": [
+              {
+                "value": "on",
+                "label": "On"
+              },
+              {
+                "value": "off",
+                "label": "Off"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "browser-cache",
+        "title": "Cloudflare browser cache time",
+        "description": "How long visitors’ browsers keep files before asking again.",
+        "group": "Server",
+        "icon": "Timer",
+        "summary": "Browser cache on {zone}: {ttl}",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "ttl",
+            "label": "Browsers keep files for",
+            "type": "select",
+            "default": "14400",
+            "options": [
+              {
+                "value": "0",
+                "label": "What your server says"
+              },
+              {
+                "value": "1800",
+                "label": "30 minutes"
+              },
+              {
+                "value": "14400",
+                "label": "4 hours"
+              },
+              {
+                "value": "86400",
+                "label": "1 day"
+              },
+              {
+                "value": "604800",
+                "label": "1 week"
+              },
+              {
+                "value": "2678400",
+                "label": "1 month"
+              },
+              {
+                "value": "31536000",
+                "label": "1 year"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "folder-cache",
+        "title": "Cache everything in a folder",
+        "description": "Cloudflare caches every file of a folder, HTML too (as your server’s cache headers allow), or stops. Only FilePilot’s own cache rules are changed.",
+        "group": "Server",
+        "icon": "Box",
+        "summary": "Cache everything under {folder} on {zone}: {mode}",
+        "fields": [
+          {
+            "key": "zone",
+            "label": "Site",
+            "type": "text",
+            "placeholder": "example.com",
+            "help": "Its name or zone ID. Empty: your main site (this plugin’s Settings)."
+          },
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "text",
+            "placeholder": "/assets/",
+            "required": true
+          },
+          {
+            "key": "mode",
+            "label": "Cache it whole",
+            "type": "select",
+            "default": "on",
+            "options": [
+              {
+                "value": "on",
+                "label": "Yes"
+              },
+              {
+                "value": "off",
+                "label": "No (as usual)"
+              }
+            ]
           }
         ]
       }

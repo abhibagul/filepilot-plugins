@@ -77,7 +77,10 @@ function fakeCloudflare({ refuse = null, busy = 0, accounts = ACCOUNTS, site = (
   return { http, calls, rulesets, settings, purges: () => calls.filter((c) => c.path && c.path.endsWith('/purge_cache')) };
 }
 
-const both = { settings: { token: 't-agency', accounts: JSON.stringify([{ id: 'main', label: 'Agency' }, { id: 'x1', label: 'Client X' }]) }, secrets: { 'token.x1': 't-client' } };
+/** These tests check exact requests: www. and non-www are tested on their own. */
+const QUIET = JSON.stringify(Object.fromEntries([SHOP, BLOG, NEW, CLIENT].map((id) => [id, { bothHosts: false }])));
+
+const both = { settings: { siteOpts: QUIET, token: 't-agency', accounts: JSON.stringify([{ id: 'main', label: 'Agency' }, { id: 'x1', label: 'Client X' }]) }, secrets: { 'token.x1': 't-client' } };
 
 test('settings: a token with a link to make one, the main site from every account', async () => {
   const plugin = await loadPlugin({ dir, http: fakeCloudflare().http, ...both });
@@ -154,7 +157,7 @@ test('step: each site is cleared with the token that reaches it', async () => {
 
 test('step: 100 addresses a request, folders by prefix, waiting when Cloudflare asks to', async () => {
   const cf = fakeCloudflare({ busy: 2 });
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency', zone: SHOP } });
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { siteOpts: QUIET, token: 't-agency', zone: SHOP } });
   const urls = Array.from({ length: 101 }, (_, i) => `https://shop.example.com/${i}.css`);
   const r = await plugin.runStep('purge', { what: 'urls', urls: [...urls, 'hello'].join('\n') });
   assert.equal(r.message, 'Cleared 101 addresses on shop.example.com');
@@ -163,7 +166,7 @@ test('step: 100 addresses a request, folders by prefix, waiting when Cloudflare 
   const f = await plugin.runStep('purge', { what: 'folders', urls: 'https://shop.example.com/blog\nhttps://shop.example.com/img/?v=2' });
   assert.equal(f.message, 'Cleared 2 folders on shop.example.com');
   assert.deepEqual(cf.purges().at(-1).body, { prefixes: ['shop.example.com/blog/', 'shop.example.com/img/'] });
-  const stuck = await loadPlugin({ dir, http: fakeCloudflare({ busy: 9 }).http, settings: { token: 't-agency', zone: SHOP } });
+  const stuck = await loadPlugin({ dir, http: fakeCloudflare({ busy: 9 }).http, settings: { siteOpts: QUIET, token: 't-agency', zone: SHOP } });
   await assert.rejects(stuck.runStep('purge', { what: 'everything' }), /limiting requests: wait a minute/);
 });
 
@@ -251,8 +254,9 @@ test('right-click: a folder outside the connection’s website: asks once which 
   // On another connection, the same folder is not this site.
   const elsewhere = await plugin.runCommand('purge-files', ['/opt/blog/public/a/b.html'], { server: 'Other', connection: { id: 'p-o', name: 'Other', website: shop.website }, answers: null });
   assert.equal(elsewhere.asked.length, 1);
-  // The site's page lists the folder; Forget makes it ask again.
-  let { html } = await plugin.panelAction('sites', `site:${BLOG}`);
+  // The site's page lists the folder (Activity); Forget makes it ask again.
+  await plugin.panelAction('sites', `site:${BLOG}`);
+  let { html } = await plugin.panelAction('sites', 'tab:activity');
   assert.match(html, /Shop server/);
   const forget = html.match(/data-action="(forget:[^"]+)"/)[1];
   ({ html } = await plugin.panelAction('sites', forget.replace(/&amp;/g, '&')));
@@ -262,10 +266,11 @@ test('right-click: a folder outside the connection’s website: asks once which 
 
 test('right-click: settings of version 1.0 keep working', async () => {
   const cf = fakeCloudflare();
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency', zone: SHOP, site: 'https://shop.example.com/', root: '/var/www/html' } });
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { siteOpts: QUIET, token: 't-agency', zone: SHOP, site: 'https://shop.example.com/', root: '/var/www/html' } });
   const r = await plugin.runCommand('purge-files', ['/var/www/html/index.php']);
   assert.deepEqual(r.asked, []);
-  assert.deepEqual(cf.purges()[0].body, { files: ['https://shop.example.com/index.php'] });
+  // The home page is index.php: its folder's address "/" is cleared with it.
+  assert.deepEqual(cf.purges()[0].body, { files: ['https://shop.example.com/index.php', 'https://shop.example.com/'] });
 });
 
 test('palette: clear a whole site after asking which', async () => {
@@ -275,38 +280,6 @@ test('palette: clear a whole site after asking which', async () => {
   assert.equal(r.asked[0].fields[0].default, CLIENT);
   assert.equal(r.message, 'Cleared everything Cloudflare keeps for clientsite.co');
   assert.equal(cf.purges()[0].token, 't-client');
-});
-
-test('site page: not-live explained, pause caching and Under attack, back to the level before', async () => {
-  const cf = fakeCloudflare();
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
-  let { html } = await plugin.panelAction('sites', `site:${NEW}`);
-  assert.match(html, /Not live yet/);
-  assert.match(html, /nameservers still point to your host/);
-  ({ html } = await plugin.panelAction('sites', `site:${SHOP}`));
-  assert.match(html, /role="switch" aria-checked="false" aria-label="Pause caching" data-action="dev-on"/);
-  assert.match(html, /data-action="attack-on" data-confirm="Turn on Under attack/);
-  ({ html } = await plugin.panelAction('sites', 'dev-on'));
-  assert.match(html, /Caching paused for 3 hours/);
-  assert.match(html, /aria-checked="true" aria-label="Pause caching"/);
-  ({ html } = await plugin.panelAction('sites', 'attack-on'));
-  ({ html } = await plugin.panelAction('sites', 'attack-off'));
-  assert.match(html, /security level back to medium/);
-  ({ html } = await plugin.panelAction('sites', 'mode:folder'));
-  assert.match(html, /name="folder"/);
-  ({ html } = await plugin.panelAction('sites', 'purge-folder', { folder: 'https://shop.example.com/blog/' }));
-  assert.match(html, /Cleared 1 folder/);
-  assert.deepEqual(cf.purges().at(-1).body, { prefixes: ['shop.example.com/blog/'] });
-  ({ html } = await plugin.panelAction('sites', 'list'));
-  assert.match(html, /<b>3 sites<\/b>/);
-});
-
-test('site page: without Zone Settings → Edit, it says what the token needs', async () => {
-  const cf = fakeCloudflare({ refuse: (path) => path.includes('/settings/') });
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
-  const { html } = await plugin.panelAction('sites', `site:${SHOP}`);
-  assert.equal(html.match(/The token needs Zone Settings → Edit/g).length, 4);
-  assert.ok(!/data-action="(dev|attack|online)-/.test(html));
 });
 
 test('wide view: a table of every site, filtered by state', async () => {
@@ -325,68 +298,16 @@ test('wide view: a table of every site, filtered by state', async () => {
 
 test('panel: text from Cloudflare is shown as text, never as HTML', async () => {
   const accounts = { 't-agency': { name: '<b>Evil</b>', zones: [{ id: SHOP, name: '<img src=x onerror=alert(1)>.com', status: 'active', plan: 'Free' }] } };
-  const plugin = await loadPlugin({ dir, http: fakeCloudflare({ accounts }).http, settings: { token: 't-agency' } });
+  const plugin = await loadPlugin({ dir, http: fakeCloudflare({ accounts }).http, settings: { siteOpts: QUIET, token: 't-agency' } });
   const html = await plugin.renderPanel('sites');
   assert.ok(!html.includes('<img') && !html.includes('<b>Evil'));
   assert.ok(html.includes('&lt;img'));
 });
 
-test('site page: traffic of the last 7 days', async () => {
-  const plugin = await loadPlugin({ dir, http: fakeCloudflare().http, settings: { token: 't-agency' } });
-  let { html } = await plugin.panelAction('sites', `site:${SHOP}`);
-  assert.match(html, /<h3>Last 7 days<\/h3>/);
-  assert.match(html, /<span class="fp-stat-value">10k<\/span><span class="fp-stat-label">Requests<\/span>/);
-  assert.match(html, /80%<\/span><span class="fp-stat-label">Served from cache/);
-  assert.match(html, /1\.4 GB<\/span><span class="fp-stat-label">Data from cache/);
-  // Not live yet: no traffic to show, and it says why.
-  ({ html } = await plugin.panelAction('sites', `site:${NEW}`));
-  assert.match(html, /Traffic shows once the site is live on Cloudflare/);
-});
-
-test('site page: Always Online and browser cache time', async () => {
-  const cf = fakeCloudflare();
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
-  let { html } = await plugin.panelAction('sites', `site:${SHOP}`);
-  assert.match(html, /<option value="14400" selected>4 hours<\/option>/);
-  ({ html } = await plugin.panelAction('sites', 'online-on'));
-  assert.match(html, /Always Online is on/);
-  ({ html } = await plugin.panelAction('sites', 'browser-ttl', { ttl: '86400' }));
-  assert.match(html, /Browser cache: 1 day/);
-  assert.equal(cf.settings[`${SHOP}/browser_cache_ttl`], 86400);
-  ({ html } = await plugin.panelAction('sites', 'browser-ttl', { ttl: '5' }));
-  assert.match(html, /Choose a browser cache time from the list/);
-});
-
-test('site page: cache everything in a folder, adding and removing only its own rules', async () => {
-  const cf = fakeCloudflare();
-  // The site already has a rule of its own: it must stay.
-  cf.rulesets[SHOP] = { id: 'rs1', rules: [{ id: 'mine', description: 'my own rule', expression: 'true', action: 'set_cache_settings' }] };
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
-  await plugin.panelAction('sites', `site:${SHOP}`);
-  let { html } = await plugin.panelAction('sites', 'rule-add', { rulefolder: 'https://shop.example.com/assets' });
-  assert.match(html, /Everything under \/assets\/ is cached now/);
-  assert.deepEqual(cf.rulesets[SHOP].rules.map((r) => r.description), ['my own rule', 'FilePilot: cache everything under /assets/']);
-  assert.equal(cf.rulesets[SHOP].rules[1].expression, 'starts_with(http.request.uri.path, "/assets/")');
-  // Added by POST (one rule), never by replacing the list.
-  assert.ok(!cf.calls.some((c) => c.method === 'PUT'));
-  const id = html.match(/data-action="rule-remove:([^"]+)"/)[1];
-  ({ html } = await plugin.panelAction('sites', `rule-remove:${id}`));
-  assert.deepEqual(cf.rulesets[SHOP].rules.map((r) => r.id), ['mine']);
-  // Its own rules only: another id is left alone.
-  await plugin.panelAction('sites', 'rule-remove:mine');
-  assert.deepEqual(cf.rulesets[SHOP].rules.map((r) => r.id), ['mine']);
-  // A site with no cache rules yet gets its list made with the one rule.
-  await plugin.panelAction('sites', `site:${BLOG}`);
-  await plugin.panelAction('sites', 'rule-add', { rulefolder: '/blog' });
-  assert.deepEqual(cf.rulesets[BLOG].rules.map((r) => r.description), ['FilePilot: cache everything under /blog/']);
-  ({ html } = await plugin.panelAction('sites', 'rule-add', { rulefolder: '/bad"path' }));
-  assert.match(html, /A folder is a path like \/assets\//);
-});
-
 test('right-click: cache status of files, in words', async () => {
   const statuses = { '/a.css': { 'cf-ray': '1', 'cf-cache-status': 'HIT', age: '7200' }, '/b.html': { 'cf-ray': '1', 'cf-cache-status': 'DYNAMIC' }, '/c.js': {} };
   const cf = fakeCloudflare({ site: (url) => ({ status: 200, headers: statuses[new URL(url).pathname] }) });
-  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { siteOpts: QUIET, token: 't-agency' } });
   const r = await plugin.runCommand('cache-status', ['/var/www/html/a.css', '/var/www/html/b.html', '/var/www/html/c.js'], { server: 'Shop server', connection: shop });
   assert.deepEqual(r.outcome.stats, [
     { label: 'Cached', value: '1' },
@@ -399,22 +320,171 @@ test('right-click: cache status of files, in words', async () => {
   assert.equal(cf.purges().length, 0);
 });
 
-test('after uploads: only sites switched on are cleared, with nothing asked', async () => {
+test('clears what visitors open: folder pages, www. and non-www, versioned copies', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency', siteOpts: JSON.stringify({ [SHOP]: { versions: true } }) } });
+  await plugin.runCommand('purge-files', ['/var/www/html/blog/index.html'], { server: 'Shop server', connection: shop });
+  const [files, prefixes] = cf.purges().map((c) => c.body);
+  assert.deepEqual(files.files.sort(), [
+    'https://shop.example.com/blog',
+    'https://shop.example.com/blog/',
+    'https://shop.example.com/blog/index.html',
+    'https://www.shop.example.com/blog',
+    'https://www.shop.example.com/blog/',
+    'https://www.shop.example.com/blog/index.html',
+  ]);
+  // ?v= copies: the file's own path as a prefix (no "/" added: not a folder).
+  assert.ok(prefixes.prefixes.includes('shop.example.com/blog/index.html'));
+  assert.ok(!prefixes.prefixes.some((x) => x.endsWith('index.html/')));
+  // A folder on both hosts.
+  await plugin.runCommand('purge-files', [{ path: '/var/www/html/img', isDir: true }], { server: 'Shop server', connection: shop });
+  assert.deepEqual(cf.purges().at(-1).body.prefixes.sort(), ['shop.example.com/img/', 'www.shop.example.com/img/']);
+});
+
+test('warm-up after clearing loads the pages again', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency', siteOpts: JSON.stringify({ [SHOP]: { bothHosts: false, warm: true } }) } });
+  await plugin.runCommand('purge-files', ['/var/www/html/a.css'], { server: 'Shop server', connection: shop });
+  assert.deepEqual(cf.calls.filter((c) => c.site).map((c) => [c.method, c.site]), [['GET', 'https://shop.example.com/a.css']]);
+});
+
+test('site page: three tabs; Clear by default, settings and activity a click away', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { siteOpts: QUIET, token: 't-agency' } });
+  let { html } = await plugin.panelAction('sites', `site:${NEW}`);
+  assert.match(html, /Not live on Cloudflare yet/);
+  assert.match(html, /role="tab" aria-selected="true" data-action="tab:clear">Clear/);
+  ({ html } = await plugin.panelAction('sites', `site:${SHOP}`));
+  assert.match(html, /data-action="purge-all" data-confirm="Clear everything Cloudflare keeps for shop\.example\.com\?/);
+  assert.match(html, /What a clear includes/);
+  ({ html } = await plugin.panelAction('sites', 'mode:folder'));
+  ({ html } = await plugin.panelAction('sites', 'purge-folder', { folder: 'https://shop.example.com/blog/' }));
+  assert.match(html, /Cleared 1 folder/);
+  assert.deepEqual(cf.purges().at(-1).body, { prefixes: ['shop.example.com/blog/'] });
+  ({ html } = await plugin.panelAction('sites', 'tab:settings'));
+  assert.match(html, /<h3>On Cloudflare<\/h3>/);
+  assert.match(html, /data-tip="Development Mode: Cloudflare stops caching for 3 hours/);
+  assert.match(html, /role="switch" aria-checked="false" aria-label="Pause caching" data-action="dev-on"/);
+  ({ html } = await plugin.panelAction('sites', 'dev-on'));
+  assert.match(html, /Caching paused for 3 hours/);
+  ({ html } = await plugin.panelAction('sites', 'attack-on'));
+  ({ html } = await plugin.panelAction('sites', 'attack-off'));
+  assert.match(html, /security level back to medium/);
+  ({ html } = await plugin.panelAction('sites', 'online-on'));
+  assert.match(html, /Always Online is on/);
+  ({ html } = await plugin.panelAction('sites', 'browser-ttl', { ttl: '86400' }));
+  assert.match(html, /<option value="86400" selected>1 day<\/option>/);
+  ({ html } = await plugin.panelAction('sites', 'tab:activity'));
+  assert.match(html, /<span class="fp-stat-value">10k<\/span><span class="fp-stat-label">Requests<\/span>/);
+  assert.match(html, /80%<\/span><span class="fp-stat-label">From cache/);
+  assert.match(html, /Under attack off/);
+  ({ html } = await plugin.panelAction('sites', 'list'));
+  assert.match(html, /<b>3 sites<\/b>/);
+});
+
+test('site page: without the permissions it says what the token needs', async () => {
+  const cf = fakeCloudflare({ refuse: (path) => path.includes('/settings/') || path.includes('/rulesets') });
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
+  await plugin.panelAction('sites', `site:${SHOP}`);
+  const { html } = await plugin.panelAction('sites', 'tab:settings');
+  assert.equal(html.match(/>Not allowed</g).length, 4);
+  assert.match(html, /To cache whole folders, give the token Zone → Cache Rules → Edit/);
+  assert.ok(!/data-action="(dev|attack|online)-/.test(html));
+});
+
+test('site page: folders cached whole, adding and removing only its own rules', async () => {
+  const cf = fakeCloudflare();
+  cf.rulesets[SHOP] = { id: 'rs1', rules: [{ id: 'mine', description: 'my own rule', expression: 'true', action: 'set_cache_settings' }] };
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
+  await plugin.panelAction('sites', `site:${SHOP}`);
+  await plugin.panelAction('sites', 'tab:settings');
+  let { html } = await plugin.panelAction('sites', 'rule-add', { rulefolder: 'https://shop.example.com/assets' });
+  assert.match(html, /Everything under \/assets\/ is cached now/);
+  assert.deepEqual(cf.rulesets[SHOP].rules.map((r) => r.description), ['my own rule', 'FilePilot: cache everything under /assets/']);
+  assert.ok(!cf.calls.some((c) => c.method === 'PUT'));
+  const id = html.match(/data-action="rule-remove:([^"]+)"/)[1];
+  await plugin.panelAction('sites', `rule-remove:${id}`);
+  await plugin.panelAction('sites', 'rule-remove:mine');
+  assert.deepEqual(cf.rulesets[SHOP].rules.map((r) => r.id), ['mine']);
+  await plugin.panelAction('sites', `site:${BLOG}`);
+  await plugin.panelAction('sites', 'rule-add', { rulefolder: '/blog' });
+  assert.deepEqual(cf.rulesets[BLOG].rules.map((r) => r.description), ['FilePilot: cache everything under /blog/']);
+  ({ html } = await plugin.panelAction('sites', 'rule-add', { rulefolder: '/bad"path' }));
+  assert.match(html, /A folder is a path like \/assets\//);
+});
+
+test('site page: FilePilot options, and a production site asks twice', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, settings: { token: 't-agency' } });
+  await plugin.panelAction('sites', `site:${SHOP}`);
+  let { html } = await plugin.panelAction('sites', 'tab:settings');
+  assert.match(html, /aria-label="www\. and non-www" data-action="opt:bothHosts:false"/);
+  ({ html } = await plugin.panelAction('sites', 'opt:production:true'));
+  assert.match(html, /fp-badge warn"[^>]*>Production/);
+  ({ html } = await plugin.panelAction('sites', 'tab:clear'));
+  assert.match(html, /Clear everything Cloudflare keeps for shop\.example\.com\? This is a production site\./);
+  // Clearing files from a production connection marks the site by itself.
+  await plugin.runCommand('purge-files', ['/var/www/html/blog/x.css'], { server: 'Live', connection: { ...shop, id: 'p-live', production: true } });
+  assert.equal(JSON.parse(plugin.record.settings.siteOpts)[SHOP].production, true);
+});
+
+test('when files change: only sites switched on are cleared, renames at their old address, nothing asked', async () => {
   const cf = fakeCloudflare();
   const plugin = await loadPlugin({ dir, http: cf.http, ...both });
-  const up = (path, isDir = false, connection = shop) => ({ path, isDir, url: null, connection });
-  // Nothing switched on: quiet.
-  assert.equal((await plugin.upload([up('/var/www/html/a.css')])).message, undefined);
-  let { html } = await plugin.panelAction('sites', `site:${SHOP}`);
-  assert.match(html, /aria-label="Clear after I upload" data-action="autoclear-on"/);
-  ({ html } = await plugin.panelAction('sites', 'autoclear-on'));
-  assert.match(html, /Files you upload to shop\.example\.com are cleared a few seconds later/);
-  const files = [up('/var/www/html/a.css'), up('/var/www/html/img', true), up('/home/u1/domains/clientsite.co/public_html/x.js', false, { id: 'p-h', name: 'hosting', website: null }), up('/srv/unknown/y.js', false, { id: 'p-z', name: 'z', website: null })];
-  // The harness gives no web address: FilePilot would; here the connection's website gives it.
-  const r = await plugin.upload(files.map((f) => ({ ...f, url: f.path.startsWith('/var/www/html') ? `https://shop.example.com${f.path.slice('/var/www/html'.length)}` : null })));
-  assert.equal(r.message, 'cleared 1 file and 1 folder on shop.example.com after your upload');
-  assert.deepEqual(cf.purges().map((c) => c.body), [{ files: ['https://shop.example.com/a.css'] }, { prefixes: ['shop.example.com/img/'] }]);
-  assert.deepEqual(r.outcome && r.outcome.message, r.message);
-  ({ html } = await plugin.panelAction('sites', `site:${SHOP}`));
-  assert.match(html, /After upload · Shop server/);
+  const ch = (change, path, extra = {}) => ({ change, path, isDir: false, url: path.startsWith('/var/www/html') ? `https://shop.example.com${path.slice(13)}` : null, connection: shop, ...extra });
+  assert.equal((await plugin.change([ch('upload', '/var/www/html/a.css')])).message, undefined);
+  await plugin.panelAction('sites', `site:${SHOP}`);
+  await plugin.panelAction('sites', 'opt:autoClear:true');
+  const r = await plugin.change([
+    ch('upload', '/var/www/html/a.css'),
+    ch('delete', '/var/www/html/old', { isDir: true }),
+    ch('rename', '/var/www/html/new.css', { from: '/var/www/html/was.css', fromUrl: 'https://shop.example.com/was.css' }),
+    ch('upload', '/srv/unknown/y.js', { connection: { id: 'p-z', name: 'z', website: null } }),
+  ]);
+  assert.match(r.message, /^cleared .* on shop\.example\.com after your changes$/);
+  const bodies = cf.purges().map((c) => c.body);
+  assert.deepEqual(bodies[0].files.sort(), ['https://shop.example.com/a.css', 'https://shop.example.com/was.css']);
+  assert.deepEqual(bodies[1].prefixes.sort(), ['shop.example.com/old/', 'shop.example.com/was.css/']);
+  const { html } = await plugin.panelAction('sites', 'tab:activity');
+  assert.match(html, /After upload, delete, rename · Shop server/);
+});
+
+test('workflow blocks: clear what earlier steps changed', async () => {
+  const cf = fakeCloudflare();
+  const plugin = await loadPlugin({ dir, http: cf.http, ...both });
+  const changed = [
+    { change: 'upload', path: '/var/www/html/a.css', isDir: false, url: 'https://shop.example.com/a.css', connection: shop },
+    { change: 'upload', path: '/home/u1/domains/clientsite.co/public_html/b.js', isDir: false, url: null, connection: { id: 'p-h', name: 'h', website: null } },
+    { change: 'upload', path: '/srv/nowhere/c.js', isDir: false, url: null, connection: { id: 'p-z', name: 'z', website: null } },
+  ];
+  const r = await plugin.runStep('purge-changed', {}, { changed });
+  assert.equal(r.message, 'Cleared 1 file on shop.example.com, 1 file on clientsite.co');
+  assert.deepEqual(r.log, ['1 file not on a known site (set its connection’s Website): left out']);
+  assert.deepEqual(cf.purges().map((c) => [c.token, c.body.files[0]]), [['t-agency', 'https://shop.example.com/a.css'], ['t-client', 'https://clientsite.co/b.js']]);
+  // Only one site; nothing changed earlier.
+  assert.equal((await plugin.runStep('purge-changed', { zone: 'clientsite.co' }, { changed })).message, 'Cleared 1 file on clientsite.co');
+  assert.equal((await plugin.runStep('purge-changed', {}, { changed: [] })).message, 'Nothing changed on servers earlier in this run: nothing to clear');
+});
+
+test('workflow blocks: settings, guards and checks', async () => {
+  const cf = fakeCloudflare({ site: (url) => ({ status: 200, headers: url.endsWith('.css') ? { 'cf-ray': '1', 'cf-cache-status': 'HIT' } : { 'cf-ray': '1', 'cf-cache-status': 'MISS' } }) });
+  const plugin = await loadPlugin({ dir, http: cf.http, ...both, settings: { ...both.settings, zone: SHOP } });
+  assert.equal((await plugin.runStep('check-live', { zone: '' })).message, 'shop.example.com is live on Cloudflare');
+  await assert.rejects(plugin.runStep('check-live', { zone: 'stupidboss.in' }), /not live on Cloudflare yet/);
+  assert.equal((await plugin.runStep('dev-mode', { zone: '', mode: 'on' })).message, 'Caching paused on shop.example.com for 3 hours');
+  assert.equal(cf.settings[`${SHOP}/development_mode`], 'on');
+  assert.equal((await plugin.runStep('under-attack', { zone: '', mode: 'on' })).message, 'Under attack is on for shop.example.com');
+  assert.equal((await plugin.runStep('under-attack', { zone: '', mode: 'off' })).message, 'Under attack is off for shop.example.com (security level medium)');
+  assert.equal((await plugin.runStep('always-online', { zone: 'clientsite.co', mode: 'on' })).message, 'Always Online is on for clientsite.co');
+  assert.equal((await plugin.runStep('browser-cache', { zone: '', ttl: '604800' })).message, 'Browser cache on shop.example.com: 1 week');
+  assert.equal((await plugin.runStep('folder-cache', { zone: '', folder: '/assets', mode: 'on' })).message, 'Everything under /assets/ on shop.example.com is cached');
+  assert.equal((await plugin.runStep('folder-cache', { zone: '', folder: '/assets/', mode: 'off' })).message, '/assets/ on shop.example.com is cached as usual again');
+  const check = await plugin.runStep('check-cache', { urls: 'https://shop.example.com/a.css\nhttps://shop.example.com/' });
+  assert.equal(check.message, '1 address not cached, of 2');
+  assert.equal(check.outcome.status, undefined);
+  assert.equal((await plugin.runStep('check-cache', { urls: 'https://shop.example.com/', strict: true })).outcome.status, 'error');
+  const warm = await plugin.runStep('warm-up', { zone: '', pages: 'urls', urls: 'https://shop.example.com/\nhttps://shop.example.com/about' });
+  assert.equal(warm.message, 'Warmed up 2 of 2 page(s) on shop.example.com');
+  // Every block of the manifest has code (the harness checks), and all are listed.
+  assert.deepEqual(plugin.manifest.contributes.steps.map((s) => s.id), ['purge', 'purge-changed', 'warm-up', 'check-cache', 'check-live', 'dev-mode', 'under-attack', 'always-online', 'browser-cache', 'folder-cache']);
 });

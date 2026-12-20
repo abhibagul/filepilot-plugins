@@ -20,6 +20,7 @@ async function load(folder, { settings = {}, http } = {}) {
     registerSetting: (key) => registered.settings.push(key),
     registerCheck: () => {},
     onUpload: () => {},
+    onChange: () => {},
     registerPanel: () => {},
     refreshPanel: () => {},
     getSetting: async (key) => settings[key] ?? null,

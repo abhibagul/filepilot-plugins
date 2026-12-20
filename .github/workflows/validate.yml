@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
     paths: ['registry.json', 'plugins/**', 'scripts/**']
+  schedule:
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
@@ -30,3 +32,18 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/validate-registry.mjs
+
+  # The Cloudflare plugin against the real API, when the repository has a test
+  # site's token (Settings → Secrets → Actions: CF_TOKEN and CF_SITE). Weekly
+  # too, so a change on Cloudflare's side is noticed.
+  live:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CF_TOKEN }}
+      CF_SITE: ${{ secrets.CF_SITE }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node --test scripts/live/*.live.mjs

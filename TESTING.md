@@ -163,6 +163,40 @@ Check:
     the HTML "Not cached (DYNAMIC)…" (unless the folder is cached whole);
     a file of a not-live site: "Not served through Cloudflare".
 
+### The site page, what a clear includes, blocks
+
+33. A site's page has three tabs: **Clear** (first), **Settings**, **Activity**.
+    Point at a setting's name (or Tab to it): its explanation shows. Nothing
+    is cut off in the side panel.
+34. Clear `https://your-site/blog/index.html` (or right-click it): Cloudflare
+    clears `/blog/index.html`, `/blog/`, `/blog` on `your-site` and
+    `www.your-site` (Settings → www. and non-www off: only `your-site`).
+    **Versioned copies** on: `…/style.css?v=3` is a `MISS` after clearing
+    `…/style.css`.
+35. **Warm up after clearing** on, then clear a page: right after, it is a `HIT`
+    already. Clear everything: the home page and sitemap pages are `HIT`.
+36. **Clear after changes** on: upload, delete and rename a file on the site
+    (connection with Website set): each is cleared a few seconds later
+    (Activity → Last clears: "After upload, delete, rename · <connection>");
+    a renamed file's old address is a `MISS`.
+37. Mark a connection as production, right-click a file of the site there →
+    Clear: the site gets the **Production** badge; Clear everything says
+    "This is a production site."
+38. Workflow builder → Blocks: all ten Cloudflare blocks show, with the
+    Cloudflare logo. Build: **Check the site is live** → Sync to the site →
+    **Clear Cloudflare cache of changed files** (warm up on) → **Check
+    Cloudflare cache status**. Run: only the synced files are cleared; a site
+    that is not live stops the workflow at the first block.
+39. Revoke a token in Cloudflare, restart FilePilot: within half a minute a
+    message says the token no longer works.
+
+### Real-API test
+
+40. `CF_TOKEN=… CF_SITE=your-site node --test scripts/live/cloudflare.live.mjs`
+    (add `CF_RULES=1` to also add and remove a cache rule). All pass, or
+    skipped steps name the missing permission. The same runs in CI weekly
+    when the repository has the secrets CF_TOKEN and CF_SITE.
+
 ### Limits and updating
 
 24. Clear about 30 times quickly (free plan): the progress card says
