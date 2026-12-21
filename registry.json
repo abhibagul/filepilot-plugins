@@ -163,7 +163,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/tor",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/tor-v1.0.0/com.filepilot.tor-1.0.0.zip",
-      "sha256": "5d86a03e111b51ed33d16e698f664ce96e6632fd2b2e260bfa24b2f4a957b700",
+      "sha256": "634446ae9857ce6f46852ed2b3926d497ebcb51cb4a53a27d116abfc9f61350c",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [

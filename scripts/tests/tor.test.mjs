@@ -152,3 +152,13 @@ test('settings test and Tor’s own words', async () => {
   assert.match(H.torProblem(['[warn] Could not bind to 127.0.0.1:9350: Address already in use']), /port is taken/);
   assert.notEqual(H.newCircuit(), H.newCircuit());
 });
+
+test('a Tor already answering on its port (left from before): used, not started again', async () => {
+  const p = await load({ proxies: [9350], programs: ['C:/Tor/tor.exe'] });
+  await panel(p).onAction('on');
+  assert.equal(p.record.background.tor, undefined);
+  assert.equal(p.record.route.port, 9350);
+  const html = await panel(p).render();
+  assert.match(html, /Tor is on/);
+  assert.match(html, /already running on this port/);
+});

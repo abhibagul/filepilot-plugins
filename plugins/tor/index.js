@@ -202,6 +202,15 @@ async function start() {
     }
     if (!port) {
       const running = await FilePilotAPI.programStatus('tor').catch(() => null);
+      // A Tor already answers on our port (left from an earlier run, or started by hand): use it.
+      if (!(running && running.running) && (await FilePilotAPI.probeProxy(ownPort))) {
+        state.port = ownPort;
+        state.source = 'there';
+        await applyRoute();
+        await save('on', 'true');
+        await ready();
+        return;
+      }
       if (!(running && running.running)) {
         const set = ((await get('program')) || '').trim();
         const tor = await FilePilotAPI.findProgram(set ? [set] : TOR_PLACES[FilePilotAPI.platform] || TOR_PLACES.linux);
@@ -289,6 +298,7 @@ const SOURCE_TEXT = {
   browser: `Tor Browser’s Tor (port ${BROWSER_PORT}): keep Tor Browser open.`,
   service: `The Tor service on this computer (port ${SERVICE_PORT}).`,
   own: 'Tor started by FilePilot; it stops when FilePilot closes.',
+  there: 'A Tor that was already running on this port (FilePilot did not start it, so it keeps running when Tor is turned off).',
 };
 
 async function render() {
