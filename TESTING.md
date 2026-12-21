@@ -242,37 +242,69 @@ Check:
     web-sized copies again.
     You should see: a smaller file than in step 3.
 
-## WordPress helper
+## WordPress helper (1.1.0)
 
-Set up: a WordPress site on a server you reach over SFTP, with WP-CLI
-installed (`wp --info` works over SSH). A test or staging site is best:
-these steps change the site.
+Set up: a WordPress test or staging site (these steps change it). Best: one
+reachable over SFTP with WP-CLI (`wp --info` works over SSH), and the same
+site (or another) over plain FTP. In the connection's settings, set its
+Website (address and the folder it is served from). Optional: a caching
+plugin such as LiteSpeed Cache or WP Super Cache, and an outdated plugin.
 
 Check:
 
-1. Open the server, go to the WordPress folder, right-click `wp-config.php`
-   → **WordPress: version and updates**.
-   You should see: FilePilot asks once whether the plugin may run commands on
-   this server; then "WordPress 6.x: …" with the number of plugin and theme
-   updates (compare with Dashboard → Updates).
-2. Right-click `wp-config.php` → **WordPress: maintenance mode on**.
-   You should see: the site shows "Briefly unavailable for scheduled
-   maintenance"; then **maintenance mode off** brings it back.
-3. **WordPress: clear caches**.
-   You should see: a success message; with a caching plugin, its cache is
-   emptied.
-4. New workflow → **WordPress: back up the database**, server, the WordPress
-   folder, file `/tmp/wp-test.sql`. Run it.
-   You should see: "Exported to /tmp/wp-test.sql"; the file exists and
-   starts with SQL.
-5. Mark the server as production (Edit connection → Production), right-click
-   → maintenance mode on.
-   You should see: FilePilot asks before changing a production server.
-6. A server without WP-CLI.
-   You should see: "WP-CLI (the wp command) is not installed on this
-   server", not a success.
-7. Right-click a file that is not `wp-config.php`.
-   You should see: no WordPress commands in the menu.
-8. Right-click a `wp-config.php` on this computer → version and updates.
-   You should see: "WordPress commands work on a server (SFTP), not on this
-   computer".
+1. Plugins: WordPress helper shows the WordPress logo, version 1.1.0. Install
+   or update it.
+   You should see: it asks for reading and saving files, the internet and
+   SSH; the review says its commands "work on the folder around what you
+   choose".
+2. Over FTP, right-click the site's folder → **WordPress helper** →
+   **Check this site**.
+   You should see: a bar while it reads plugins and themes; then the
+   WordPress version, the updates (compare with Dashboard → Updates),
+   plugins not on WordPress.org, and notes (debug mode, readme.html).
+   **Open the dashboard** opens /wp-admin/.
+3. Right-click `wp-config.php`, then `wp-content` → Check this site.
+   You should see: the same result both times.
+4. Right-click a folder that is not a WordPress site → Check this site.
+   You should see: "… is not a WordPress site: right-click the folder that
+   has wp-admin, wp-content and wp-config.php in it".
+5. In `wp-config.php` turn on `WP_DEBUG` and `WP_DEBUG_LOG` and open a page
+   that makes a PHP warning (or wait for one). Check this site.
+   You should see: "Debug mode is on"; on a connection marked production, in
+   red. If `https://site/wp-content/debug.log` opens in a browser: "Anyone
+   can read debug.log", in red.
+6. **Show PHP errors**.
+   You should see: errors grouped by message with ×counts, fatal errors
+   first, each with its plugin or theme and file:line. With no debug.log:
+   what to add to wp-config.php.
+7. Over FTP, **Maintenance mode…** → On, 15 minutes, a message under More
+   options → Save.
+   You should see: the facts say "Off now"; the site (in a private window,
+   logged out) shows "Back soon" and your message; the result says until
+   when. Open Maintenance mode again: "On until …", Off chosen. Save: the
+   site opens again.
+8. Maintenance mode on for 15 minutes and wait 16 minutes.
+   You should see: the site opens again by itself.
+9. Over SFTP, **Back up the database…**, keep the name.
+   You should see: FilePilot asks once to run commands on the server; then
+   "Database backed up" with its size; `~/wp-backups/…sql.gz` exists.
+   Try a name inside the site's folder: it refuses ("anyone could download").
+10. **Update…** on a site with an outdated plugin.
+    You should see: the dialog lists what has updates; with Back up first and
+    Maintenance mode on, the progress card goes through the backup and each
+    update; the result lists them; the site works and is not in maintenance
+    mode afterwards.
+11. **Clear caches**.
+    You should see: "Caches cleared: object cache, transients, permalinks"
+    and the caching plugin's name if one is active.
+12. Over FTP, Back up the database / Update / Clear caches.
+    You should see: "This needs SSH: open the site over an SFTP connection".
+13. A server without WP-CLI → Clear caches.
+    You should see: "WP-CLI (the wp command) is not on this server".
+14. New workflow: **WordPress: maintenance mode** On (the site's folder, 15
+    minutes) → a Sync step → **WordPress: maintenance mode** Off →
+    **WordPress: check for PHP errors** (15 minutes, stop the workflow).
+    Run it.
+    You should see: the site is closed during the sync and open after it; the
+    check passes, or stops the run listing the new fatal errors. A test run
+    runs only the check. In the builder the blocks show the WordPress logo.

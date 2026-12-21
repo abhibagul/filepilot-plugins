@@ -60,24 +60,4 @@ test('manifests: ids, versions, permissions', async () => {
 
 // Image tools: scripts/tests/image-tools.test.mjs.
 
-test('wordpress: WP-CLI in the right folder, paths quoted', async () => {
-  const { registered, helpers } = await load('wordpress');
-  assert.equal(helpers.quote("/var/www/it's"), "'/var/www/it'\\''s'");
-  assert.equal(helpers.folderOf({ isDir: false, path: '/var/www/html/wp-config.php' }), '/var/www/html');
-  const ran = [];
-  const c = ctx({ ssh: async (cmd) => (ran.push(cmd), cmd.includes('core version') ? '6.7.1' : cmd.includes('--format=count') ? '2' : 'Success: Done.') });
-  assert.equal(await registered.steps['db-backup']({ folder: '/var/www/html', file: '/tmp/wordpress-2026-12-17.sql' }, c), 'Exported to /tmp/wordpress-2026-12-17.sql');
-  assert.match(ran[0], /^cd '\/var\/www\/html' && .* && wp db export '\/tmp\/wordpress-2026-12-17\.sql' --quiet$/);
-  const status = await registered.commands.status({ ...c, server: 'Shop', files: [{ isDir: false, path: '/var/www/html/wp-config.php' }] });
-  assert.equal(status, 'WordPress 6.7.1: updates for WordPress, 2 plugin(s), 2 theme(s)');
-  await assert.rejects(registered.steps['db-backup']({ folder: '/x', file: '/tmp/a.zip' }, c), /\.sql/);
-});
-
-test('wordpress: clear messages when it cannot work', async () => {
-  const { registered } = await load('wordpress');
-  const noWp = ctx({ ssh: async () => 'FILEPILOT_NO_WP\n' });
-  await assert.rejects(registered.steps['clear-cache']({ folder: '/var/www/html' }, noWp), /WP-CLI .* not installed/);
-  const wpError = ctx({ ssh: async () => 'Error: This does not seem to be a WordPress installation.' });
-  await assert.rejects(registered.steps.maintenance({ folder: '/tmp', mode: 'on' }, wpError), /does not seem to be a WordPress installation/);
-  await assert.rejects(registered.commands['clear-cache']({ ...noWp, server: null, files: [{ isDir: true, path: 'C:/site' }] }), /on a server/);
-});
+// WordPress helper: scripts/tests/wordpress.test.mjs.
