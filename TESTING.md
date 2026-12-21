@@ -308,3 +308,29 @@ Check:
     You should see: the site is closed during the sync and open after it; the
     check passes, or stops the run listing the new fatal errors. A test run
     runs only the check. In the builder the blocks show the WordPress logo.
+
+## Programs: PuTTY connector, Open in Terminal, Editor over SSH, Compare files (1.0.0)
+
+These need FilePilot 0.8.0 (the "programs" permission). Use an SFTP connection with a
+password, one with a key (an OpenSSH key and a `.ppk`), and one on another port.
+
+1. Install **PuTTY connector**. Its install review lists “Open programs on this computer”.
+2. Right-click a server folder → **Open in PuTTY**. FilePilot asks once to allow `putty.exe`
+   and shows the command line with “(a file with the password)”, never the password.
+   Allow: PuTTY opens signed in, without a host key question, in that folder.
+3. Right-click it again: no question this time. Plugins → PuTTY connector → Permissions lists
+   putty.exe under “Programs it may open”; Remove it and the question comes back.
+4. On the key connection (both key kinds): PuTTY signs in with the key. Right-click a file:
+   PuTTY opens in its folder. Right-click the empty space of the file list: in the folder you are in.
+5. On an FTP connection and on this computer, Open in PuTTY is not offered.
+6. Settings → Test settings says which PuTTY it found; set a wrong path and open: it says so.
+7. **Open in Terminal**: Windows Terminal (or a console window) with ssh, in the folder, with a
+   folder whose name has spaces, a quote and a semicolon. Key connection: no password asked.
+8. **Editor over SSH**: VS Code opens the folder over Remote - SSH; on the other-port
+   connection too. With Cursor chosen in the settings, Cursor opens.
+9. **Compare files**: local folder on the left, server folder on the right, a file with the same
+   name in both: right-click the server one → Compare with the other side → WinMerge shows both,
+   the server side read-only. Select two local files → Compare these two. Select one: the
+   command is not offered.
+10. In a workflow, none of these is offered (they are commands only).
+

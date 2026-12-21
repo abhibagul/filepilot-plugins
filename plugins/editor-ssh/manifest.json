@@ -1,0 +1,34 @@
+{
+  "id": "com.filepilot.editor-ssh",
+  "name": "Editor over SSH",
+  "version": "1.0.0",
+  "description": "Open the server folder you chose in VS Code, Cursor, Windsurf or VSCodium over their Remote - SSH extension: the whole project with search, Git and a terminal, from a right-click in FilePilot.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/editor-ssh",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "programs"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open",
+        "title": "Open in code editor",
+        "count": 1,
+        "icon": "Code2",
+        "folders": true,
+        "on": [
+          "sftp"
+        ],
+        "here": true,
+        "where": [
+          "file-menu",
+          "toolbar",
+          "palette"
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.8.0"
+}

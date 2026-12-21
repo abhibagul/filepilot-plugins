@@ -21,6 +21,10 @@ filepilot-plugins/
 | `plugins/cloudflare` | Cloudflare cache purge | internet | Workflow step "Clear Cloudflare cache"; right-click "Clear from Cloudflare cache" |
 | `plugins/image-tools` | Image tools | read and write files | Resize/convert workflow step; right-click web copies, WebP copies and thumbnails |
 | `plugins/wordpress` | WordPress helper | SSH commands | Database backup, maintenance mode and cache steps; right-click status and cache on `wp-config.php` |
+| `plugins/putty` | PuTTY connector | open programs | Right-click "Open in PuTTY" on SFTP folders: signed in, in that folder |
+| `plugins/terminal` | Open in Terminal | open programs | Right-click "Open in Terminal": ssh in Windows Terminal, Terminal, iTerm or the Linux desktop's terminal |
+| `plugins/editor-ssh` | Editor over SSH | open programs | Right-click "Open in code editor": the server folder in VS Code, Cursor, Windsurf or VSCodium over Remote - SSH |
+| `plugins/compare` | Compare files | read files, open programs | Right-click "Compare with the other side" and "Compare these two" in WinMerge, Beyond Compare, Meld, KDiff3 or VS Code |
 
 Each folder has a README for users. To change one:
 

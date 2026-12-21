@@ -1,0 +1,34 @@
+{
+  "id": "com.filepilot.terminal",
+  "name": "Open in Terminal",
+  "version": "1.0.0",
+  "description": "Open your own terminal (Windows Terminal, Terminal or iTerm on a Mac, your Linux desktop's) with ssh on the SFTP server you are on, in the folder you chose. FilePilot hands ssh the connection's key, as a converted copy when it is a PuTTY key.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/terminal",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "programs"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open",
+        "title": "Open in Terminal",
+        "count": 1,
+        "icon": "SquareTerminal",
+        "folders": true,
+        "on": [
+          "sftp"
+        ],
+        "here": true,
+        "where": [
+          "file-menu",
+          "toolbar",
+          "palette"
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.8.0"
+}

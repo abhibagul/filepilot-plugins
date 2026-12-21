@@ -1,0 +1,43 @@
+{
+  "id": "com.filepilot.compare",
+  "name": "Compare files",
+  "version": "1.0.0",
+  "description": "See what differs in your own compare tool (WinMerge, Beyond Compare, Meld, KDiff3 or VS Code): two chosen files, two folders on this computer, or a file and the one of the same name in the other pane, such as your local copy and the server's. Server files are compared as read-only copies.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/compare",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "files:read",
+    "programs"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "other-side",
+        "title": "Compare with the other side",
+        "count": 1,
+        "icon": "Columns2",
+        "otherPane": true,
+        "where": [
+          "file-menu",
+          "toolbar",
+          "palette"
+        ]
+      },
+      {
+        "id": "two",
+        "title": "Compare these two",
+        "count": 2,
+        "icon": "GitCompareArrows",
+        "folders": true,
+        "where": [
+          "file-menu",
+          "toolbar",
+          "palette"
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.8.0"
+}
