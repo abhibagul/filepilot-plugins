@@ -208,33 +208,60 @@ Check:
 
 ## Image tools
 
-Set up: a folder with a large JPEG photo (a phone photo is fine), a PNG with
-transparency, and a GIF.
+Set up: a folder `pics` on this computer with a large phone photo taken upright
+(JPEG), a PNG with transparency, a GIF, a `.webp` file and a subfolder `old`
+with one more JPEG. Also a folder on a server with two or three images.
 
 Check:
 
-1. Right-click the JPEG → **Make web-sized copies**.
-   You should see: `photo-web.jpg` next to it, its longest side 1600 pixels
-   (the plugin's setting), looking right (not stretched, correct way up),
-   and the message "1 copy made, … KB → … KB".
-2. Right-click the PNG → **Convert to WebP**.
-   You should see: `image.webp`, transparency kept.
-3. Select the three files → **Make thumbnails**.
-   You should see: a `-thumb` copy of each, longest side 400 pixels; the
-   GIF's copy is a PNG.
-4. Right-click a `.webp` file → **Convert to WebP**.
-   You should see: "The copy would replace the original: add something to
-   the name", and the file is unchanged.
-5. New workflow → **Resize an image**, the JPEG, width 400, format WebP,
-   quality 60. Run it.
-   You should see: `photo-small.webp`, 400 pixels wide, clearly smaller in
-   bytes than the original.
-6. Settings → quality 30, delete `photo-web.jpg`, make web-sized copies
-   again.
-   You should see: a smaller file than in step 1.
-7. A file on a server (not this computer): right-click → Make web-sized
+1. Plugins: Image tools shows its own icon (a picture with a pencil), version
+   1.1.0. Its page → **Test settings**.
+   You should see: "Ready: saves JPEG, PNG and WebP" (Windows).
+2. Right-click the phone photo → **Show image sizes**.
+   You should see: its pixels the way it is shown (taller than wide), its size,
+   and the line marked as worth making smaller.
+3. Right-click the photo → **Make web-sized copies**.
+   You should see: `photo-web.jpg` next to it, longest side 1600 pixels, the
+   right way up, and a result window: 1 web-sized copy, the sizes before and
+   after, and "Smaller by".
+4. Right-click the PNG → **Convert to WebP**.
+   You should see: `image.webp` with the transparency kept.
+5. Right-click the `.webp` file → **Convert to WebP**.
+   You should see: a result in red: "The copy would replace the original…".
+   Nothing changed.
+6. Right-click the folder `pics` → **Make thumbnails**.
+   You should see: a bar with each image and Stop; a `-thumb` copy of each
+   image, also in `old`; the GIF's copy is a PNG; no `photo-web-thumb.jpg`
+   (copies are not copied).
+7. Right-click `pics` → **Make thumbnails** again.
+   You should see: "No images to work on: … already have this copy".
+8. Right-click `pics` → **Resize or convert…**. Size "Fit in the width and
+   height below", 800 × 800, Save as WebP, quality 60, name empty → Make
    copies.
-   You should see: the copies appear next to it on the server.
+   You should see: a WebP of each image at most 800 pixels; images already
+   WebP left out (the result says so). Open Resize or convert… again: it
+   starts with 800, WebP, 60.
+9. Resize or convert… with Save as "The same kind" and the name empty.
+   You should see: "The copies would replace the originals", nothing made.
+10. A folder with 30 or more photos → Make web-sized copies, press **Stop**
+    after a few.
+    You should see: "Stopped: 5 of 30 …" (the numbers it got to), and only
+    those copies.
+11. A file on a server → Make web-sized copies.
+    You should see: the copy appears next to it on the server.
+12. New workflow: **Check image sizes** on `pics`, 2560 px and 500 KB, then
+    **Resize the images in a folder** on `pics`, 1600 × 1600, WebP. Test run.
+    You should see: the check runs and warns about the photo; the resize is
+    only said, nothing made.
+13. Run it.
+    You should see: the warning, then WebP copies; run it again: "No images to
+    work on: … already have this copy". In the workflow builder both blocks
+    show the plugin's icon.
+14. Turn on **Stop the workflow when one is too big** in the check and run.
+    You should see: the run stops at the check, listing the big photo.
+15. Settings → Plugins → Image tools: quality 30, delete `photo-web.jpg`, make
+    web-sized copies again.
+    You should see: a smaller file than in step 3.
 
 ## WordPress helper
 

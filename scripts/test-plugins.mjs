@@ -76,18 +76,7 @@ test('chat: refuses the wrong kind of webhook and missing ones', async () => {
   await assert.rejects(registered.steps.teams({ title: 't', message: 'm' }, ctx()), /webhook address/);
 });
 
-test('image tools: names of copies and sizes', async () => {
-  const { helpers, registered } = await load('image-tools');
-  assert.equal(helpers.copyPath('/a/photo.JPG', '-small', 'image/webp'), '/a/photo-small.webp');
-  assert.equal(helpers.copyPath('C:\\p\\x.png', '', 'image/webp'), 'C:\\p\\x.webp');
-  assert.throws(() => helpers.copyPath('/a/x.webp', '', 'image/webp'), /replace the original/);
-  assert.equal(helpers.outputType('image/gif', 'keep'), 'image/png');
-  assert.equal(helpers.outputType('image/png', 'jpeg'), 'image/jpeg');
-  assert.deepEqual([...helpers.fit(4000, 3000, 1600, 1600)], [1600, 1200]);
-  assert.deepEqual([...helpers.fit(800, 600, 1600, 1600)], [800, 600]);
-  // Node has no OffscreenCanvas: the plugin says so instead of failing oddly.
-  await assert.rejects(registered.steps.resize({ file: { path: '/a/x.jpg' } }, ctx()), /OffscreenCanvas/);
-});
+// Image tools: scripts/tests/image-tools.test.mjs.
 
 test('wordpress: WP-CLI in the right folder, paths quoted', async () => {
   const { registered, helpers } = await load('wordpress');

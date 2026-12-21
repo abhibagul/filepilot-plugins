@@ -1,10 +1,11 @@
 {
   "id": "com.filepilot.image-tools",
   "name": "Image tools",
-  "version": "1.0.0",
-  "description": "Make smaller copies of images, convert them to WebP or JPEG, and make thumbnails: from the right-click menu or in workflows. The originals are never changed.",
+  "version": "1.1.0",
+  "description": "Smaller and converted copies of images, made on your computer: web-sized copies, WebP, thumbnails, or your own size and kind, for chosen images or whole folders. Shows image sizes, and in workflows resizes before upload and stops images that are too big. The originals are never changed.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/image-tools",
+  "icon": "icon.png",
   "entry": "index.js",
   "permissions": [
     "files:read",
@@ -15,9 +16,9 @@
       {
         "id": "resize",
         "title": "Resize an image",
-        "description": "Saves a smaller (or converted) copy of an image next to it. Inside “For each file” it works on each image found.",
+        "description": "Saves a smaller (or converted) copy of one image next to it. Inside “For each file” it works on each image found.",
         "group": "Files",
-        "icon": "FileArchive",
+        "icon": "Image",
         "summary": "Resize {file} to fit {width}×{height} ({format})",
         "fields": [
           {
@@ -31,14 +32,13 @@
             "label": "Fit in width (pixels)",
             "type": "number",
             "default": 1600,
-            "required": true
+            "help": "Images are never made larger. Empty: any width."
           },
           {
             "key": "height",
             "label": "Fit in height (pixels)",
             "type": "number",
-            "default": 1600,
-            "required": true
+            "default": 1600
           },
           {
             "key": "format",
@@ -48,19 +48,19 @@
             "options": [
               {
                 "value": "keep",
-                "label": "Same kind as the original"
+                "label": "The same kind"
               },
               {
                 "value": "webp",
-                "label": "WebP (smallest)"
+                "label": "WebP: smallest, for websites"
               },
               {
                 "value": "jpeg",
-                "label": "JPEG"
+                "label": "JPEG: photos, opens everywhere"
               },
               {
                 "value": "png",
-                "label": "PNG"
+                "label": "PNG: sharp edges, transparency"
               }
             ]
           },
@@ -68,19 +68,167 @@
             "key": "quality",
             "label": "Quality (1–100)",
             "type": "number",
-            "default": 82
+            "default": 82,
+            "help": "For JPEG and WebP. Around 80 looks the same on web pages."
           },
           {
             "key": "suffix",
             "label": "Add to the name",
             "type": "text",
             "default": "-small",
-            "help": "photo.jpg becomes photo-small.webp"
+            "help": "photo.jpg becomes photo-small.webp. May be empty when the kind changes."
+          },
+          {
+            "key": "smaller",
+            "label": "Never a bigger file at the same size",
+            "help": "With the same width and height, an image already small is copied as it is; another kind that would be bigger is not saved.",
+            "type": "toggle",
+            "default": true
+          }
+        ]
+      },
+      {
+        "id": "resize-folder",
+        "title": "Resize the images in a folder",
+        "description": "Saves smaller (or converted) copies of every image in a folder, e.g. before a Sync uploads it. Images that already have their copy are skipped, so it can run every time.",
+        "group": "Files",
+        "icon": "Image",
+        "summary": "Resize the images in {folder} to fit {width}×{height} ({format})",
+        "fields": [
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder"
+          },
+          {
+            "key": "subfolders",
+            "label": "Also the images in folders inside",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "key": "width",
+            "label": "Fit in width (pixels)",
+            "type": "number",
+            "default": 1600,
+            "help": "Images are never made larger. Empty: any width."
+          },
+          {
+            "key": "height",
+            "label": "Fit in height (pixels)",
+            "type": "number",
+            "default": 1600
+          },
+          {
+            "key": "format",
+            "label": "Save as",
+            "type": "select",
+            "default": "webp",
+            "options": [
+              {
+                "value": "keep",
+                "label": "The same kind"
+              },
+              {
+                "value": "webp",
+                "label": "WebP: smallest, for websites"
+              },
+              {
+                "value": "jpeg",
+                "label": "JPEG: photos, opens everywhere"
+              },
+              {
+                "value": "png",
+                "label": "PNG: sharp edges, transparency"
+              }
+            ]
+          },
+          {
+            "key": "quality",
+            "label": "Quality (1–100)",
+            "type": "number",
+            "default": 82,
+            "help": "For JPEG and WebP. Around 80 looks the same on web pages."
+          },
+          {
+            "key": "suffix",
+            "label": "Add to the name",
+            "type": "text",
+            "default": "-small",
+            "help": "photo.jpg becomes photo-small.webp. May be empty when the kind changes."
+          },
+          {
+            "key": "smaller",
+            "label": "Never a bigger file at the same size",
+            "help": "With the same width and height, an image already small is copied as it is; another kind that would be bigger is not saved.",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "key": "skipDone",
+            "label": "Skip images that already have this copy",
+            "type": "toggle",
+            "default": true
+          }
+        ]
+      },
+      {
+        "id": "check-sizes",
+        "title": "Check image sizes",
+        "description": "Finds images in a folder that are too big for a website, by pixels or file size, and warns about them, or stops the workflow before they are uploaded.",
+        "group": "Files",
+        "icon": "Image",
+        "changes": false,
+        "summary": "Check the images in {folder}: at most {maxSide} px, {maxKB} KB",
+        "fields": [
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder"
+          },
+          {
+            "key": "maxSide",
+            "label": "Largest width or height (pixels)",
+            "type": "number",
+            "default": 2560,
+            "help": "Empty: any size."
+          },
+          {
+            "key": "maxKB",
+            "label": "Largest file (KB)",
+            "type": "number",
+            "default": 500,
+            "help": "Empty: any file size."
+          },
+          {
+            "key": "subfolders",
+            "label": "Also the images in folders inside",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "key": "fail",
+            "label": "Stop the workflow when one is too big",
+            "type": "toggle",
+            "default": false,
+            "help": "Off: the run only warns."
           }
         ]
       }
     ],
     "commands": [
+      {
+        "id": "resize",
+        "title": "Resize or convert…",
+        "where": [
+          "file-menu",
+          "palette"
+        ],
+        "files": "*.jpg, *.jpeg, *.jfif, *.png, *.webp, *.avif, *.bmp, *.gif",
+        "folders": true
+      },
       {
         "id": "web-copies",
         "title": "Make web-sized copies",
@@ -88,7 +236,8 @@
           "file-menu",
           "palette"
         ],
-        "files": "*.jpg, *.jpeg, *.png, *.webp, *.bmp, *.gif"
+        "files": "*.jpg, *.jpeg, *.jfif, *.png, *.webp, *.avif, *.bmp, *.gif",
+        "folders": true
       },
       {
         "id": "to-webp",
@@ -97,7 +246,8 @@
           "file-menu",
           "palette"
         ],
-        "files": "*.jpg, *.jpeg, *.png, *.bmp, *.gif"
+        "files": "*.jpg, *.jpeg, *.jfif, *.png, *.avif, *.bmp, *.gif",
+        "folders": true
       },
       {
         "id": "thumbnails",
@@ -106,13 +256,25 @@
           "file-menu",
           "palette"
         ],
-        "files": "*.jpg, *.jpeg, *.png, *.webp, *.bmp, *.gif"
+        "files": "*.jpg, *.jpeg, *.jfif, *.png, *.webp, *.avif, *.bmp, *.gif",
+        "folders": true
+      },
+      {
+        "id": "info",
+        "title": "Show image sizes",
+        "where": [
+          "file-menu",
+          "palette"
+        ],
+        "files": "*.jpg, *.jpeg, *.jfif, *.png, *.webp, *.avif, *.bmp, *.gif",
+        "folders": true
       }
     ]
   },
   "tags": [
     "images",
+    "webp",
     "workflow-steps"
   ],
-  "min_app_version": "0.4.0"
+  "min_app_version": "0.7.0"
 }

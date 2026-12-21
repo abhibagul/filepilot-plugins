@@ -1,21 +1,51 @@
 # Image tools for FilePilot
 
-Smaller and converted copies of images, made on your computer. The originals are never changed.
+Smaller and converted copies of images, made on your computer: the images are not sent
+anywhere, and the originals are never changed. Copies are saved next to the originals.
 
-Right-click images (on this computer or a server):
+## Right-click images or folders
 
-- **Make web-sized copies**: longest side 1600 px (Settings), saved as `photo-web.jpg`.
-- **Convert to WebP**: same size, saved as `photo.webp`.
-- **Make thumbnails**: longest side 400 px (Settings), saved as `photo-thumb.jpg`.
+- **Resize or convert…** asks first: the size (for web pages, large screens, thumbnails, the
+  same size, or your own width and height), the kind (the same, WebP, JPEG or PNG), the quality
+  and what to add to the name. It remembers what you chose last time.
+- **Make web-sized copies**: longest side 1600 px (Settings), `photo.jpg` → `photo-web.jpg`.
+- **Convert to WebP**: the same size, `photo.jpg` → `photo.webp`.
+- **Make thumbnails**: longest side 400 px (Settings), `photo.jpg` → `photo-thumb.jpg`.
+- **Show image sizes**: the pixels and file size of each image, biggest first, with the ones
+  worth making smaller marked.
 
-In workflows, the step **Resize an image** does the same with your own size, format, quality and
-name, e.g. inside **For each file like *.jpg** in an upload folder.
+On a folder they work on every image in it and in the folders inside (not hidden ones), skip
+images that already have the copy, and never make copies of copies. Many images get a progress
+bar with **Stop**. When they finish you see how much smaller the copies are, and which images
+failed and why.
 
-JPEG, PNG, WebP, GIF (first frame) and BMP. Sizes and quality: **Settings → Plugins → Image tools**.
+At the same width and height a copy is never a bigger file (Settings): an image that is already
+small is copied as it is, and a copy in another kind that would be bigger is not saved. A resized
+copy is always saved, and marked when it came out bigger (PNG photos often do: WebP is smaller).
+Thumbnails are always made.
+
+## Workflow blocks
+
+- **Resize an image**: one image, e.g. inside **For each file like \*.jpg**.
+- **Resize the images in a folder**: every image in a folder, e.g. before a **Sync** uploads it.
+  Images that already have their copy are skipped, so it can run every time.
+- **Check image sizes**: finds images over a size in pixels or KB, and warns or stops the
+  workflow before they are uploaded. It changes nothing, so it also runs in test runs.
+
+## Good to know
+
+- JPEG, PNG, WebP, AVIF, GIF (first frame) and BMP. Copies are JPEG, PNG or WebP: with “the
+  same kind”, GIF and BMP become PNG and AVIF becomes WebP.
+- Phone photos come out the right way up. Copies carry no camera details or location.
+- Files on servers work too: the image is read from the server and the copy saved back next to it.
+- **Plugins → Image tools → Test settings** says which kinds this computer can save (Safari's
+  engine on older macOS cannot save WebP).
 
 ## Permissions
 
-- **Read the files you run it on**: the images you chose, or the image of the step.
-- **Save files next to them**: the copies, in the same folder.
+- **Read the files you run it on**: the images and folders you chose, or the ones in a step.
+- **Save files next to them**: the copies, in the same folders.
 
 No internet access.
+
+Icon: “Edit Image” in the 3D Fluency style by [Icons8](https://icons8.com).
