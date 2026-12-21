@@ -97,6 +97,11 @@ for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter
   if (/\.(svg|png)$/i.test(manifest.icon || '') && names.includes(manifest.icon)) {
     const data = await readFile(join(dir, manifest.icon));
     if (data.length > 64 * 1024) throw new Error(`${folder}/${manifest.icon} is larger than 64 KB`);
+    // A PNG starts with its signature (which holds \r\n: a line-ending fix-up breaks it).
+    const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (manifest.icon.toLowerCase().endsWith('.png') && !PNG.every((b, i) => data[i] === b)) {
+      throw new Error(`${folder}/${manifest.icon} is not a PNG picture (damaged? its first bytes are wrong)`);
+    }
     icon = `data:${manifest.icon.endsWith('.png') ? 'image/png' : 'image/svg+xml'};base64,${data.toString('base64')}`;
   }
   const bytes = zip(await Promise.all(names.map(async (n) => [n, await readFile(join(dir, n))])));

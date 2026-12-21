@@ -33,6 +33,9 @@ for (const p of registry.plugins) {
   if (p.icon !== undefined && !(typeof p.icon === 'string' && p.icon.length <= 100_000 && /^data:image\/(svg\+xml|png);base64,[A-Za-z0-9+/]+=*$/.test(p.icon))) {
     fail(id, 'icon must be a data:image/svg+xml or data:image/png base64 address of at most 100 KB'); continue;
   }
+  if (p.icon?.startsWith('data:image/png') && !Buffer.from(p.icon.split(',')[1], 'base64').subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    fail(id, 'icon is not a PNG picture (its first bytes are wrong: damaged by a line-ending change?)'); continue;
+  }
 
   let bytes;
   const built = new URL(`../dist/${p.id}-${p.version}.zip`, import.meta.url);
