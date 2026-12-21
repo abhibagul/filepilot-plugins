@@ -222,6 +222,7 @@
       {
         "id": "resize",
         "title": "Resize or convert…",
+        "icon": "Scaling",
         "where": [
           "file-menu",
           "palette"
@@ -232,6 +233,7 @@
       {
         "id": "web-copies",
         "title": "Make web-sized copies",
+        "icon": "Image",
         "where": [
           "file-menu",
           "palette"
@@ -242,6 +244,7 @@
       {
         "id": "to-webp",
         "title": "Convert to WebP",
+        "icon": "FileImage",
         "where": [
           "file-menu",
           "palette"
@@ -252,6 +255,7 @@
       {
         "id": "thumbnails",
         "title": "Make thumbnails",
+        "icon": "Images",
         "where": [
           "file-menu",
           "palette"
@@ -262,6 +266,7 @@
       {
         "id": "info",
         "title": "Show image sizes",
+        "icon": "Ruler",
         "where": [
           "file-menu",
           "palette"

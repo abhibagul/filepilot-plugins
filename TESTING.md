@@ -235,13 +235,23 @@ Check:
    (copies are not copied).
 7. Right-click `pics` → **Make thumbnails** again.
    You should see: "No images to work on: … already have this copy".
-8. Right-click `pics` → **Resize or convert…**. Size "Fit in the width and
-   height below", 800 × 800, Save as WebP, quality 60, name empty → Make
-   copies.
+8. Right-click the phone photo → **Image tools** (with its icon, near the
+   top) → **Resize or convert…**.
+   You should see: the name, pixels, size and kind under the title; size
+   tiles that say what it becomes ("1600 × 1200 px", "stays …" when it already
+   fits); Save as as a row of buttons; a Quality slider; name and "never
+   bigger" under More options. Pick Custom: Width and Height appear. Pick
+   PNG: Quality goes away.
+   Then right-click `pics` → Resize or convert…, Custom 800 × 800, WebP,
+   quality 60, and under More options an empty name → Make copies.
    You should see: a WebP of each image at most 800 pixels; images already
-   WebP left out (the result says so). Open Resize or convert… again: it
-   starts with 800, WebP, 60.
-9. Resize or convert… with Save as "The same kind" and the name empty.
+   WebP left out (the result says so). Open it again: it starts with Custom,
+   800, WebP, 60.
+8a. Select the photo. You should see: the toolbar's plugin button turns into
+    "Image tools" with its icon (when it is the only plugin for pictures);
+    its menu lists the five commands. Open the preview (eye button): under
+    the name, Image tools' commands as buttons.
+9. Resize or convert… with Save as "Same kind" and an empty name (More options).
    You should see: "The copies would replace the originals", nothing made.
 10. A folder with 30 or more photos → Make web-sized copies, press **Stop**
     after a few.

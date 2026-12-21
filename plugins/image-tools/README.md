@@ -5,9 +5,13 @@ anywhere, and the originals are never changed. Copies are saved next to the orig
 
 ## Right-click images or folders
 
-- **Resize or convert…** asks first: the size (for web pages, large screens, thumbnails, the
-  same size, or your own width and height), the kind (the same, WebP, JPEG or PNG), the quality
-  and what to add to the name. It remembers what you chose last time.
+**Image tools** is in the right-click menu with its icon. With images selected it is also the
+toolbar's plugin button, and its commands are buttons in the preview sidebar.
+
+- **Resize or convert…** asks first, showing the image's pixels and size: the size as tiles that
+  say what it becomes (web pages, large screens, thumbnail, the same, or your own width and
+  height), the kind (the same, WebP, JPEG or PNG), the quality on a slider, and under More options
+  the name of the copies. It remembers what you chose last time.
 - **Make web-sized copies**: longest side 1600 px (Settings), `photo.jpg` → `photo-web.jpg`.
 - **Convert to WebP**: the same size, `photo.jpg` → `photo.webp`.
 - **Make thumbnails**: longest side 400 px (Settings), `photo.jpg` → `photo-thumb.jpg`.

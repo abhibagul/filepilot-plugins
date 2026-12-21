@@ -2,7 +2,8 @@
 
 ## 1.1.0
 
-- **Resize or convert…** asks the size (web pages, large screens, thumbnails, the same, or your own), the kind, the quality and the name, and remembers your choice.
+- **Resize or convert…** shows the image's pixels and size and asks with tiles that say what each size becomes, buttons for the kind, a quality slider and More options; it remembers your choice.
+- Each command has its own icon, under **Image tools** in the right-click menu.
 - **Folders**: right-click a folder to do every image in it and the folders inside; images that already have their copy, and copies, are skipped.
 - **Progress with Stop** for many images, and a result with how much smaller the copies are and what failed.
 - **Never a bigger file at the same size**: a small image is copied as it is; a copy in another kind that would be bigger is not saved. Resized copies that came out bigger are marked.

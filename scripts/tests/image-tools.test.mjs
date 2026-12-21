@@ -269,11 +269,27 @@ test('Resize or convert asks first, remembers, and does what was chosen', async 
   const p = await plugin({ files: { '/r/a.png': png(2000, 1000, 2_000_000) } });
   const r = await p.runCommand('resize', ['/r/a.png'], { answers: { size: 'custom', width: 500, height: '', format: 'jpeg', quality: 70, suffix: '-x' } });
   const form = r.asked[0];
-  assert.equal(form.title, 'Resize or convert a.png');
+  assert.equal(form.title, 'Resize or convert');
+  // What was chosen, read before asking: name, pixels, size, kind.
+  assert.deepEqual([...form.facts], ['a.png', '2000 × 1000 px', '1.9 MB', 'PNG']);
   assert.equal(form.remember, 'resize');
-  assert.equal(form.submit, 'Make copies');
+  assert.equal(form.submit, 'Make the copy');
+  const field = (k) => form.fields.find((f) => f.key === k);
+  assert.equal(field('size').style, 'cards');
+  // The sizes it would get: web pages 1600 × 800, a large screen leaves it as it is.
+  assert.deepEqual(
+    [...field('size').options.map((o) => o.hint)],
+    ['1600 × 800 px', 'stays 2000 × 1000 px', '400 × 200 px', '2000 × 1000 px', 'Your width and height'],
+  );
+  assert.deepEqual({ ...field('width').showIf, is: [...field('width').showIf.is] }, { key: 'size', is: ['custom'] });
+  assert.equal(field('format').style, 'buttons');
+  assert.equal(field('quality').type, 'range');
+  assert.equal(field('suffix').more, true);
+  assert.match(field('suffix').help, /photo\.jpg → photo-small\.jpg/);
   // Folder options only when a folder was chosen.
   assert.equal(form.fields.some((f) => f.key === 'subfolders'), false);
+  // The image read for the dialog is not read again.
+  assert.equal(p.decoded.length, 1);
   assert.deepEqual(written(p), ['/r/a-x.jpg']);
   assert.deepEqual({ ...sizeOf(p, '/r/a-x.jpg') }, { width: 500, height: 250 });
   assert.deepEqual(p.saved[0], { type: 'image/jpeg', width: 500, height: 250, quality: 0.7 });
@@ -292,9 +308,9 @@ test('Resize or convert: presets, folders, cancel, and copies that would replace
 
   const r = await p.runCommand('resize', [{ path: '/f', isDir: true }], { answers: { size: 'thumb', format: 'webp', suffix: '', subfolders: false } });
   const form = r.asked[0];
-  assert.equal(form.title, 'Resize or convert the images in f');
-  assert.match(form.fields[0].options.find((o) => o.value === 'thumb').label, /300 px/);
-  assert.ok(form.fields.some((f) => f.key === 'skipDone'));
+  assert.deepEqual([...form.facts], ['f', 'Every image in the folder']);
+  assert.equal(form.fields[0].options.find((o) => o.value === 'thumb').hint, '300 px');
+  assert.equal(form.fields.find((f) => f.key === 'skipDone').more, true);
   assert.deepEqual(written(p), ['/f/a.webp']);
   assert.deepEqual({ ...sizeOf(p, '/f/a.webp') }, { width: 300, height: 225 });
 
