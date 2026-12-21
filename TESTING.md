@@ -334,3 +334,24 @@ password, one with a key (an OpenSSH key and a `.ppk`), and one on another port.
    command is not offered.
 10. In a workflow, none of these is offered (they are commands only).
 
+## Tor (1.0.0)
+
+Needs FilePilot 0.8.0. Have Tor Browser, or the Tor Expert Bundle, on the computer.
+
+1. Install **Tor**. Its review lists “Send your connections through a proxy” and “Open programs”.
+2. Open the Tor panel → **Turn Tor on**. With Tor Browser open: “Tor is on” at once, with the
+   address servers see. With it closed: FilePilot asks once to allow tor.exe, shows “Starting Tor…
+   n%”, then “Tor is on”. The Plugins view → Tor → Permissions lists tor.exe.
+3. Connect to an SFTP server: the status bar says “via Tor”, the connection list marks it **Tor**.
+   On the server, `echo $SSH_CLIENT` shows a Tor address, not yours.
+4. **New address**: another address; the open connection still works (it moved onto it).
+5. Switch **All connections** off and only one connection on: the others connect directly (no
+   mark), that one through Tor. A cloud connection (S3, Drive) switched on works through Tor too.
+6. Quit Tor Browser (or stop its Tor) while Tor is on: the connections it carries fail to connect
+   (“Through Tor (127.0.0.1:…)”), they never connect directly.
+7. **Turn off**: open connections reconnect directly; the marks go away.
+8. Close FilePilot with Tor on, open it again: Tor comes back on by itself; FilePilot's own tor.exe
+   is not left running after FilePilot closes (Task Manager).
+9. A workflow with **Tor: check it is on** before an upload: with Tor off the run stops at it.
+10. Turn the plugin off in the Plugins view: its route ends and its tor.exe stops.
+

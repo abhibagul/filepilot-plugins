@@ -1,0 +1,70 @@
+{
+  "id": "com.filepilot.tor",
+  "name": "Tor",
+  "version": "1.0.0",
+  "description": "Send the connections you choose, or all of them, through Tor: servers see a Tor address instead of yours, and you can get a new address at any time. Works with SFTP, FTP and cloud storage, also for syncs and the SSH terminal. Uses Tor Browser's Tor, or starts its own while FilePilot runs.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/tor",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "network",
+    "programs",
+    "proxy"
+  ],
+  "panels": [
+    {
+      "id": "tor",
+      "title": "Tor",
+      "icon": "Waypoints"
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "on",
+        "title": "Tor: turn on",
+        "icon": "Power",
+        "folders": true,
+        "here": true,
+        "where": ["palette"]
+      },
+      {
+        "id": "new",
+        "title": "Tor: new address",
+        "icon": "RefreshCw",
+        "folders": true,
+        "here": true,
+        "where": ["palette"]
+      },
+      {
+        "id": "off",
+        "title": "Tor: turn off",
+        "icon": "Power",
+        "folders": true,
+        "here": true,
+        "where": ["palette"]
+      }
+    ],
+    "steps": [
+      {
+        "id": "new-address",
+        "title": "Tor: new address",
+        "description": "A new Tor circuit, so the next uploads come from another address (Tor must be on).",
+        "group": "Server",
+        "icon": "Waypoints",
+        "summary": "Get a new Tor address"
+      },
+      {
+        "id": "check",
+        "title": "Tor: check it is on",
+        "description": "Stops the workflow unless the connections go through Tor: put it before an upload that must not come from your own address.",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "summary": "Check the connections go through Tor",
+        "changes": false
+      }
+    ]
+  },
+  "min_app_version": "0.8.0"
+}
