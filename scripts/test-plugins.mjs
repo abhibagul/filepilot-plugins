@@ -48,7 +48,7 @@ const ctx = (extra = {}) => {
 };
 
 test('manifests: ids, versions, permissions', async () => {
-  for (const folder of ['cloudflare', 'chat-notify', 'image-tools', 'wordpress']) {
+  for (const folder of ['cloudflare', 'image-tools', 'wordpress']) {
     const { manifest } = await load(folder);
     assert.match(manifest.id, /^com\.filepilot\.[a-z-]+$/);
     assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
@@ -57,24 +57,6 @@ test('manifests: ids, versions, permissions', async () => {
 });
 
 // Cloudflare: scripts/tests/cloudflare.test.mjs (it runs in the plugin test harness).
-
-test('chat: each service gets its own format', async () => {
-  const { registered, requests, helpers } = await load('chat-notify', { settings: { slack: 'https://hooks.slack.com/services/x' } });
-  await registered.steps.slack({ title: 'Backup', message: 'Done', look: 'error' }, ctx());
-  assert.equal(requests[0].url, 'https://hooks.slack.com/services/x');
-  assert.equal(requests[0].json.attachments[0].color, '#e5484d');
-  await registered.steps.discord({ webhook: 'https://discord.com/api/webhooks/1/abc', title: 'Backup', message: 'Done', look: 'success' }, ctx());
-  assert.deepEqual(requests[1].json, { embeds: [{ title: 'Backup', description: 'Done', color: 0x00b857 }] });
-  await registered.steps.teams({ webhook: 'https://prod-1.westeurope.logic.azure.com/workflows/x', title: 'Backup', message: 'Done' }, ctx());
-  assert.equal(requests[2].json.attachments[0].contentType, 'application/vnd.microsoft.card.adaptive');
-  assert.equal(helpers.payload('teams', 'T', 'M', 'warning').attachments[0].content.body[0].color, 'warning');
-});
-
-test('chat: refuses the wrong kind of webhook and missing ones', async () => {
-  const { registered } = await load('chat-notify');
-  await assert.rejects(registered.steps.slack({ webhook: 'https://discord.com/api/webhooks/1/x', title: 't', message: 'm' }, ctx()), /Slack webhook/);
-  await assert.rejects(registered.steps.teams({ title: 't', message: 'm' }, ctx()), /webhook address/);
-});
 
 // Image tools: scripts/tests/image-tools.test.mjs.
 

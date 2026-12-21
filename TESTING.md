@@ -9,37 +9,6 @@ Write down anything that does not match "You should see", with the message
 FilePilot shows and the plugin's log (**Settings → Plugins → the plugin →
 Log**).
 
-## Slack, Teams and Discord messages
-
-Set up:
-
-- Slack: a channel and an incoming webhook for it (api.slack.com → Your apps →
-  Incoming Webhooks). The address starts with `https://hooks.slack.com/services/`.
-- Teams: a channel and a "Post to a channel when a webhook request is
-  received" workflow (Teams → the channel → … → Workflows). Copy its address.
-- Discord: a channel → Edit channel → Integrations → Webhooks → New webhook →
-  Copy webhook URL.
-
-Check:
-
-1. Paste the three addresses into the plugin's settings.
-2. New workflow → add **Post to Slack**, title "FilePilot test", message
-   "Hello from {workflow} at {time}", look "Success". Run it.
-   You should see: the message in the channel with a green bar, the
-   workflow's name and the time filled in.
-3. Same with **Post to Microsoft Teams**, look "Warning".
-   You should see: a card whose title is in Teams' warning colour.
-4. Same with **Post to Discord**, look "Error".
-   You should see: an embed with a red bar.
-5. Put a Discord address into the Slack step and run it.
-   You should see: the step fails with "That doesn't look like a Slack
-   webhook (discord.com)" and nothing is posted.
-6. Change one letter of the Slack address and run.
-   You should see: the step fails with "The webhook answered 404: …"
-   (Slack's answer), not a success.
-7. **Test run** of a workflow with all three steps.
-   You should see: "Would post …" for each, and nothing in the channels.
-
 ## Cloudflare (1.1.0)
 
 ### Set up

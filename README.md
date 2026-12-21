@@ -19,7 +19,6 @@ filepilot-plugins/
 | Folder | Plugin | Asks for | Adds |
 |---|---|---|---|
 | `plugins/cloudflare` | Cloudflare cache purge | internet | Workflow step "Clear Cloudflare cache"; right-click "Clear from Cloudflare cache" |
-| `plugins/chat-notify` | Slack, Teams and Discord messages | internet | Workflow steps that post to each service |
 | `plugins/image-tools` | Image tools | read and write files | Resize/convert workflow step; right-click web copies, WebP copies and thumbnails |
 | `plugins/wordpress` | WordPress helper | SSH commands | Database backup, maintenance mode and cache steps; right-click status and cache on `wp-config.php` |
 

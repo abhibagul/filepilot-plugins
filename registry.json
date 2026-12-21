@@ -73,30 +73,6 @@
       "verified": true
     },
     {
-      "id": "com.filepilot.chat",
-      "name": "Slack, Teams and Discord",
-      "version": "1.0.0",
-      "description": "Post well-formatted messages to Slack, Microsoft Teams and Discord from your workflows: a title, the message, and a colour for how it went.",
-      "author": "FilePilot",
-      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/chat-notify",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/chat-notify-v1.0.0/com.filepilot.chat-1.0.0.zip",
-      "sha256": "7962822c799c5a660cb49cb67e75d1908077e8d1abf1972abc394b595fbe25a5",
-      "tags": [
-        "notifications",
-        "workflow-steps"
-      ],
-      "min_app_version": "0.4.0",
-      "permissions": [
-        "network"
-      ],
-      "adds": [
-        "Workflow step “Post to Slack”",
-        "Workflow step “Post to Microsoft Teams”",
-        "Workflow step “Post to Discord”"
-      ],
-      "verified": true
-    },
-    {
       "id": "com.filepilot.wordpress",
       "name": "WordPress helper",
       "version": "1.0.0",
