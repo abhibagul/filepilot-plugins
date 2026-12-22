@@ -26,6 +26,7 @@ filepilot-plugins/
 | `plugins/editor-ssh` | Editor over SSH | open programs | Right-click "Open in code editor": the server folder in VS Code, Cursor, Windsurf or VSCodium over Remote - SSH |
 | `plugins/compare` | Compare files | read files, open programs | Right-click "Compare with the other side" and "Compare these two" in WinMerge, Beyond Compare, Meld, KDiff3 or VS Code |
 | `plugins/tor` | Tor | internet, open programs, route connections | The Tor panel: chosen connections (or all) through Tor, a new address on demand; workflow blocks |
+| `plugins/git` | Git - FilePilot | run git (read; changes confirmed) | A Git bar above Git folders, a History tab with compare, file history, links to GitHub/GitLab/Bitbucket |
 
 Each folder has a README for users. To change one:
 

@@ -1,0 +1,69 @@
+{
+  "id": "com.filepilot.git",
+  "name": "Git - FilePilot",
+  "version": "1.0.0",
+  "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; the history of any file; links to the commit on GitHub, GitLab, Bitbucket and others.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "git",
+    "files:read"
+  ],
+  "panels": [
+    {
+      "id": "commits",
+      "title": "Git",
+      "icon": "GitBranch",
+      "folderView": "bar"
+    },
+    {
+      "id": "history",
+      "title": "Git history",
+      "icon": "History",
+      "tabOnly": true
+    }
+  ],
+  "contributes": {
+    "folderViews": [
+      {
+        "id": "bar",
+        "title": "Git",
+        "has": ".git"
+      }
+    ],
+    "commands": [
+      {
+        "id": "file-history",
+        "title": "History of this file",
+        "icon": "History",
+        "folders": true,
+        "count": 1,
+        "on": [
+          "local",
+          "sftp"
+        ],
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      },
+      {
+        "id": "compare-earlier",
+        "title": "Compare with an earlier version…",
+        "icon": "GitCompareArrows",
+        "count": 1,
+        "on": [
+          "local",
+          "sftp"
+        ],
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.8.0"
+}

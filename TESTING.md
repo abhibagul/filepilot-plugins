@@ -355,3 +355,20 @@ Needs FilePilot 0.8.0. Have Tor Browser, or the Tor Expert Bundle, on the comput
 9. A workflow with **Tor: check it is on** before an upload: with Tor off the run stops at it.
 10. Turn the plugin off in the Plugins view: its route ends and its tor.exe stops.
 
+## Git - FilePilot (1.0.0)
+
+Needs FilePilot 0.8.0 and git (on this computer; on the server for SFTP folders).
+
+1. Install it. Its review lists “Read the Git history of folders you open”.
+2. Open a local Git repository: the Git bar shows the branch, ↑/↓, uncommitted changes and the
+   last commit. Open a subfolder: the bar stays. Open a folder that is not a repository: no bar.
+3. **History**: commits with search and author filter; choose one: message, files with +/−,
+   **Compare** opens the side-by-side view; the GitHub (or GitLab…) links open the right pages.
+4. The **Git** activity-bar panel lists recent commits of the repository in the pane in front.
+5. Right-click a renamed file → **History of this file**: commits from before the rename too.
+   **Compare with an earlier version…**: pick a commit, see then and now.
+6. On an SFTP server with a repository (and git installed there): the same bar and history.
+   On an FTP connection: no bar.
+7. A repository whose origin has a token (`https://user:token@…`): the token is never shown.
+8. Nothing changes the repository: `git status` before and after is the same.
+
