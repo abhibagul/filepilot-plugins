@@ -8,7 +8,8 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { loadPlugin } from '../harness.mjs';
 
-const dir = (name) => new URL(`../../plugins/${name}/`, import.meta.url);
+// PuTTY is in the catalogue; the others wait in drafts/.
+const dir = (name) => new URL(name === 'putty' ? '../../plugins/putty/' : `../../drafts/${name}/`, import.meta.url);
 
 /** A plugin's helpers (module.exports), without FilePilot. */
 async function helpers(name) {

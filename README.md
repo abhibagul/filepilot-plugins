@@ -22,11 +22,10 @@ filepilot-plugins/
 | `plugins/image-tools` | Image tools | read and write files | Resize/convert workflow step; right-click web copies, WebP copies and thumbnails |
 | `plugins/wordpress` | WordPress helper | SSH commands | Database backup, maintenance mode and cache steps; right-click status and cache on `wp-config.php` |
 | `plugins/putty` | PuTTY connector | open programs | Right-click "Open in PuTTY" on SFTP folders: signed in, in that folder |
-| `plugins/terminal` | Open in Terminal | open programs | Right-click "Open in Terminal": ssh in Windows Terminal, Terminal, iTerm or the Linux desktop's terminal |
-| `plugins/editor-ssh` | Editor over SSH | open programs | Right-click "Open in code editor": the server folder in VS Code, Cursor, Windsurf or VSCodium over Remote - SSH |
-| `plugins/compare` | Compare files | read files, open programs | Right-click "Compare with the other side" and "Compare these two" in WinMerge, Beyond Compare, Meld, KDiff3 or VS Code |
 | `plugins/tor` | Tor | internet, open programs, route connections | The Tor panel: chosen connections (or all) through Tor, a new address on demand; workflow blocks |
 | `plugins/git` | Git - FilePilot | run git (read; changes confirmed) | A Git bar above Git folders, a History tab with compare, file history, links to GitHub/GitLab/Bitbucket |
+
+`drafts/` holds plugins that are ready but not in the catalogue yet (Open in Terminal, Editor over SSH, Compare files); move one into `plugins/` to list it.
 
 Each folder has a README for users. To change one:
 
