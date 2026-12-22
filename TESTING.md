@@ -370,5 +370,15 @@ Needs FilePilot 0.8.0 and git (on this computer; on the server for SFTP folders)
 6. On an SFTP server with a repository (and git installed there): the same bar and history.
    On an FTP connection: no bar.
 7. A repository whose origin has a token (`https://user:token@…`): the token is never shown.
-8. Nothing changes the repository: `git status` before and after is the same.
+8. Viewing alone changes nothing: `git status` before and after is the same.
+9. **Changes** tab: uncommitted files; Compare shows the last commit and now. On a server it warns
+   that these are edits made on the server.
+10. **Branches** tab: Switch asks first (the exact `git switch` command), then the bar shows the
+    new branch. With uncommitted changes, Switch is greyed out.
+11. Push a commit from elsewhere; press ↻ in the bar: ↓1 and **Pull**; Pull asks first, then the
+    bar is up to date. Decline: nothing pulled.
+12. A workflow: Git: check the repository → Git: pull (server folder) → a message step with
+    “Deployed {gitShortCommit}: {gitMessage}” after Git: current commit. The token picker offers the
+    git values; the run log lists each git command; no question during the run.
+13. Git: commit changes with “Backup {date}” and Push on; Git: tag this commit “deploy-{date}”.
 

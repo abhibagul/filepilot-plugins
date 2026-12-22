@@ -85,12 +85,12 @@
     {
       "id": "com.filepilot.git",
       "name": "Git - FilePilot",
-      "version": "1.0.0",
-      "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; the history of any file; links to the commit on GitHub, GitLab, Bitbucket and others.",
+      "version": "1.1.0",
+      "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; uncommitted changes (also hand edits on a server) and branches; pull and switch, always asked first; workflow blocks to pull, check, commit, tag and pass the commit to later steps.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/git-v1.0.0/com.filepilot.git-1.0.0.zip",
-      "sha256": "2a3986d1f924e402b350685fd07c465c58aba2fefb30ef14556aacb922a34f87",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/git-v1.1.0/com.filepilot.git-1.1.0.zip",
+      "sha256": "806cadde94fb31464e80d792fa5ffb45d563235ee40fb1d399b9976e4eaa3424",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [
@@ -98,6 +98,13 @@
         "files:read"
       ],
       "adds": [
+        "Workflow step “Git: pull”",
+        "Workflow step “Git: check the repository”",
+        "Workflow step “Git: current commit”",
+        "Workflow step “Git: files changed since”",
+        "Workflow step “Git: commit changes”",
+        "Workflow step “Git: switch branch or tag”",
+        "Workflow step “Git: tag this commit”",
         "Panel “Git”",
         "Panel “Git history”",
         "“History of this file” in the right-click menu",

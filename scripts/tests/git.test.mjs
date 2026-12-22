@@ -87,7 +87,8 @@ test('the History tab: commits, a commit’s files with counts, compare before a
   const p = await load();
   const place = { folder: folder(), state: { path: '' } };
   let html = await p.renderPanel('history', place);
-  assert.match(html, /All commits/);
+  assert.match(html, new RegExp(`<h2 style="margin:0">${repo.split('/').pop()}</h2>`));
+  assert.match(html, /aria-selected="true" data-action="tab:commits">Commits/);
   for (const m of ['Rename app.js', 'Change the greeting', 'First version']) assert.match(html, new RegExp(m));
   // The newest is shown: a rename and a deletion.
   assert.match(html, /src\/main\.js/);
@@ -176,4 +177,180 @@ test('reading the repository text: status, log, files and remote addresses', () 
 test('without git: the bar says so instead of failing', async () => {
   const p = await loadPlugin({ dir, git: () => ({ code: 127, stderr: 'Git is not installed on this computer (git-scm.com)' }) });
   assert.match(await p.renderFolderView('bar', folder()), /Git is not installed here/);
+});
+
+// ── Uncommitted changes, branches, pull, and the workflow blocks ─────────
+
+/** A "remote" (bare) repository and a clone of it, both real. */
+async function remoteAndClone() {
+  const base = (await mkdtemp(join(tmpdir(), 'fp-git-remote-'))).replace(/\\/g, '/');
+  const run = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Abhi', '-c', 'user.email=abhi@example.com', ...args], { cwd, encoding: 'utf8' });
+  run(base, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+  run(base, 'clone', '-q', `${base}/origin.git`, 'work');
+  run(base, 'clone', '-q', `${base}/origin.git`, 'other');
+  const work = `${base}/work`;
+  const other = `${base}/other`;
+  await writeFile(join(work, 'index.php'), 'one\n');
+  run(work, 'add', '.');
+  run(work, 'commit', '-q', '-m', 'First');
+  run(work, 'push', '-q', 'origin', 'main');
+  run(other, 'pull', '-q', 'origin', 'main');
+  return { base, work, other, run };
+}
+
+/** The plugin, with git answering in whatever folder it runs (as FilePilot runs it). */
+async function loadReal(extra = {}) {
+  return loadPlugin({
+    dir,
+    git: (args, cwd) => {
+      try {
+        return { code: 0, stdout: execFileSync('git', ['--no-pager', '-c', 'core.quotepath=false', '-c', 'user.name=Abhi', '-c', 'user.email=abhi@example.com', ...args], { cwd, encoding: 'utf8' }) };
+      } catch (e) {
+        return { code: e.status ?? 1, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
+      }
+    },
+    ...extra,
+  });
+}
+
+test('Changes: uncommitted files, compared with the last commit', async () => {
+  const p = await load();
+  const place = { folder: folder(), state: { path: '', view: 'changes' } };
+  const html = await p.renderPanel('history', place);
+  assert.match(html, /aria-selected="true" data-action="tab:changes">Changes · 2/);
+  assert.match(html, /index\.php/);
+  assert.match(html, /new\.txt/);
+  const i = /data-action="wdiff:(\d+)"[^]*?$/.exec(html.slice(0, html.indexOf('index.php') + 400)) ? /index\.php[\s\S]*?data-action="wdiff:(\d+)"/.exec(html)[1] : '0';
+  await p.panelAction('history', `wdiff:${i}`, {}, place);
+  const d = p.record.diffs[0];
+  assert.equal(d.left.text, '<?php echo "two";\n');
+  assert.equal(d.right.text, '<?php echo "three";\n');
+  assert.equal(d.right.title, 'Now');
+});
+
+test('the bar on a branch behind its remote: Pull (asked first) gets the new commits', async () => {
+  const { base, work, other, run } = await remoteAndClone();
+  try {
+    await writeFile(join(other, 'index.php'), 'two\n');
+    run(other, 'commit', '-q', '-am', 'Second');
+    run(other, 'push', '-q', 'origin', 'main');
+    const p = await loadReal({ files: { [`${work}/index.php`]: 'one\n' } });
+    const f = { root: work, path: work };
+    let html = await p.renderFolderView('bar', f);
+    assert.match(html, /up to date/); // not fetched yet
+    ({ html } = await p.folderViewAction('bar', 'fetch', {}, f));
+    assert.match(html, /↓1/);
+    assert.match(html, /data-action="pull"/);
+    ({ html } = await p.folderViewAction('bar', 'pull', {}, f));
+    assert.match(html, /up to date/);
+    assert.deepEqual(plain(p.record.notifications.at(-1)), { title: 'Git', body: `Pulled 1 commit: now at ${run(work, 'rev-parse', '--short=7', 'HEAD').trim()}` });
+    assert.ok(p.record.git.some((c) => c.args[0] === 'pull' && c.confirmed));
+    // Declined: nothing pulled, nothing said.
+    run(other, 'commit', '-q', '--allow-empty', '-m', 'Third');
+    run(other, 'push', '-q', 'origin', 'main');
+    const no = await loadReal({ confirmGit: false });
+    await no.folderViewAction('bar', 'fetch', {}, f);
+    await no.folderViewAction('bar', 'pull', {}, f);
+    assert.equal(no.record.notifications.length, 0);
+    assert.match(await no.renderFolderView('bar', f), /↓1/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('Branches: here and only on the remote; switch (asked first)', async () => {
+  const { base, work, other, run } = await remoteAndClone();
+  try {
+    run(other, 'switch', '-q', '-c', 'feature');
+    run(other, 'commit', '-q', '--allow-empty', '-m', 'Feature work');
+    run(other, 'push', '-q', 'origin', 'feature');
+    run(work, 'fetch', '-q');
+    const p = await loadReal();
+    const place = { folder: { root: work, path: work }, state: { path: '', view: 'branches' } };
+    let html = await p.renderPanel('history', place);
+    assert.match(html, /<span class="fp-badge ok">current<\/span> <strong>main/);
+    assert.match(html, /Only on the remote[\s\S]*origin\/feature/);
+    ({ html } = await p.panelAction('history', 'switch:feature', {}, place));
+    assert.match(html, /Now on feature\./);
+    assert.equal(run(work, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'feature');
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('workflow blocks: check, pull, current commit, files changed, commit, tag, switch', async () => {
+  const { base, work, other, run } = await remoteAndClone();
+  try {
+    const repo = { repo: { path: work, server: null } };
+    const p = await loadReal();
+    run(work, 'tag', 'v1.0.0');
+    // Ready: nothing uncommitted, not behind.
+    let r = await p.runStep('check', { ...repo, branch: 'main' });
+    assert.match(r.message, /is ready: main at [0-9a-f]{7}/);
+    assert.equal(r.values.gitBranch, 'main');
+    // Someone pushed: the check stops the workflow, the pull gets it.
+    await writeFile(join(other, 'index.php'), 'two\n');
+    await writeFile(join(other, 'about.html'), '<h1>About</h1>\n');
+    run(other, 'add', '.');
+    run(other, 'commit', '-q', '-m', 'About page');
+    run(other, 'push', '-q', 'origin', 'main');
+    r = await p.runStep('check', { ...repo, branch: 'main' });
+    assert.equal(r.outcome.status, 'error');
+    assert.match(r.message, /1 commit behind origin\/main/);
+    r = await p.runStep('pull', repo);
+    assert.match(r.message, /^Pulled 1 commit into .+work: [0-9a-f]{7} → [0-9a-f]{7}$/);
+    assert.equal(r.values.gitPulled, '1');
+    assert.ok(p.record.git.some((c) => c.args[0] === 'pull' && c.change && !c.confirmed));
+    r = await p.runStep('pull', repo);
+    assert.match(r.message, /already up to date/);
+    // What changed since the release.
+    r = await p.runStep('changed', { ...repo, since: 'v1.0.0' });
+    assert.equal(r.values.gitChangedCount, '2');
+    assert.deepEqual(r.values.gitChangedFiles.split('\n').sort(), ['about.html', 'index.php']);
+    assert.equal((await p.runStep('changed', { ...repo, since: 'no-such-tag' })).outcome.status, 'error');
+    // The current commit, for later steps.
+    r = await p.runStep('info', repo, { testRun: true });
+    assert.equal(r.values.gitMessage, 'About page');
+    assert.equal(r.values.gitTag, 'v1.0.0');
+    assert.equal(r.values.gitShortCommit.length, 7);
+    // Uncommitted: pull refuses, commit takes it, tag marks it, both pushed.
+    await writeFile(join(work, 'notes.txt'), 'hello\n');
+    assert.match((await p.runStep('pull', repo)).message, /1 uncommitted change .*: not pulled/);
+    r = await p.runStep('commit', { ...repo, message: 'Notes of today', push: true });
+    assert.match(r.message, /^Committed 1 file in .+ as [0-9a-f]{7}, pushed$/);
+    assert.equal(run(other, 'ls-remote', 'origin', 'main').slice(0, 7), r.values.gitCommit);
+    assert.match((await p.runStep('commit', { ...repo, message: 'Again' })).message, /Nothing to commit/);
+    r = await p.runStep('tag', { ...repo, name: 'deploy-2026-12-22', note: 'Deployed', push: true });
+    assert.equal(r.values.gitTag, 'deploy-2026-12-22');
+    assert.match(run(other, 'ls-remote', '--tags', 'origin'), /deploy-2026-12-22/);
+    // Switch to the release and back.
+    r = await p.runStep('checkout', { ...repo, ref: 'v1.0.0' });
+    assert.match(r.message, /is now at v1\.0\.0/);
+    assert.equal(run(work, 'rev-parse', 'HEAD').trim(), run(work, 'rev-parse', 'v1.0.0^{commit}').trim());
+    // Only declared values go to later steps.
+    assert.deepEqual(Object.keys(r.values), ['gitCommit']);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('reading changes and branches text', () => {
+  assert.deepEqual(plain(H.parseChanges('## main\n M a.txt\nM  b.txt\n?? c.txt\nR  old.txt -> new.txt\nUU d.txt\n D e.txt\n')), [
+    { code: 'M', staged: false, path: 'a.txt', from: 'a.txt' },
+    { code: 'M', staged: true, path: 'b.txt', from: 'b.txt' },
+    { code: '?', staged: false, path: 'c.txt', from: 'c.txt' },
+    { code: 'R', staged: true, path: 'new.txt', from: 'old.txt' },
+    { code: 'U', staged: true, path: 'd.txt', from: 'd.txt' },
+    { code: 'D', staged: false, path: 'e.txt', from: 'e.txt' },
+  ]);
+  const S = '\x1f';
+  const b = H.parseBranches([
+    ['refs/heads/main', 'main', 'abc1234', '1700000000', 'Fix', '*', 'origin/main', '[ahead 2, behind 1]'].join(S),
+    ['refs/remotes/origin/HEAD', 'origin/HEAD', 'abc1234', '1700000000', 'Fix', ' ', '', ''].join(S),
+    ['refs/remotes/origin/feature', 'origin/feature', 'def5678', '1700000100', 'New', ' ', '', ''].join(S),
+  ].join('\n'));
+  assert.deepEqual(plain(b.map((x) => [x.name, x.current, x.remote, x.ahead, x.behind])), [
+    ['main', true, false, 2, 1],
+    ['origin/feature', false, true, 0, 0],
+  ]);
 });

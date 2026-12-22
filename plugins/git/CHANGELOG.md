@@ -1,5 +1,12 @@
 # Changes
 
+## 1.1.0
+
+- **Changes** view: uncommitted files with Compare (last commit and now); on a server it warns these are edits made there.
+- **Branches** view: branches here and only on the remote, ahead and behind, **Switch** (asked first).
+- **Pull** in the bar and the History tab when the branch is behind (fast-forward only, asked first); ↻ asks the remote for new commits.
+- **Workflow blocks**: pull, check the repository, current commit, files changed since, commit changes, switch branch or tag, tag this commit; they give `{gitCommit}`, `{gitBranch}`, `{gitMessage}`, `{gitTag}`, `{gitChangedFiles}` and more to later steps.
+
 ## 1.0.0
 
 - A **Git bar** above the file list in Git folders, on this computer and on SFTP servers: branch, ahead and behind, uncommitted changes, the last commit, History, and a link to the repository's host.

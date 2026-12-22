@@ -23,6 +23,36 @@ links to its page on the Git host.
 
 The **Git** panel in the activity bar shows the recent commits of the repository you are in.
 
+## Changes and branches
+
+The History tab also has:
+
+- **Changes**: the files changed and not committed, each with **Compare** (the last commit and the
+  file as it is now). On a server, these are often edits made there by hand: the plugin says so,
+  because the next pull may clash with them or a deploy may overwrite them.
+- **Branches**: the branches here, with what is not pushed (↑) or pulled (↓), and those only on the
+  remote; **Switch** to another.
+
+**Pull** appears in the bar when the branch is behind its remote, and the ↻ button asks the remote
+for new commits first (`git fetch`). Pull (fast-forward only) and Switch are always asked first,
+with the exact command shown.
+
+## Workflow blocks
+
+| Block | What it does | For later steps |
+|---|---|---|
+| Git: pull | Gets the new commits (fast-forward only, or merge); stops on uncommitted changes | `{gitCommit}`, `{gitPulled}` |
+| Git: check the repository | Stops the workflow unless on the right branch, nothing uncommitted, not behind | `{gitBranch}`, `{gitCommit}` |
+| Git: current commit | Reads the commit, branch, message, author and latest tag | `{gitCommit}`, `{gitShortCommit}`, `{gitBranch}`, `{gitMessage}`, `{gitAuthor}`, `{gitTag}` |
+| Git: files changed since | The files changed since a tag, commit or branch | `{gitChangedFiles}`, `{gitChangedCount}` |
+| Git: commit changes | Commits with your message (and pushes, if you like) | `{gitCommit}` |
+| Git: switch branch or tag | Checks out a branch, tag or commit | `{gitCommit}` |
+| Git: tag this commit | Tags it, e.g. `deploy-{date}` (and pushes the tag) | `{gitTag}` |
+
+For example: *Git: check the repository* → *Git: pull* on the server → *Clear caches* → a message
+“Deployed {gitShortCommit}: {gitMessage}”. In a workflow, the blocks you add are your consent: they
+run without asking, and the run's log lists every git command.
+
 ## On a file
 
 Right-click a file or folder:
@@ -34,9 +64,8 @@ Right-click a file or folder:
 ## Good to know
 
 - Git must be installed: on this computer for local folders, on the server for SFTP folders.
-- This version only reads. FilePilot lets plugins change a repository (pull, commit, checkout,
-  push) only after you confirm the exact command; the next versions use that for pulling on a
-  server and deploying.
+- Outside workflows, nothing changes a repository unless you confirm the exact command (pull,
+  switch). Asking the remote for new commits (`git fetch`) is not asked: it changes no file.
 - Addresses with a token in them (`https://user:token@github.com/…`) are never shown to the plugin.
 
 Git Logo by Jason Long is licensed under the Creative Commons Attribution 3.0 Unported License

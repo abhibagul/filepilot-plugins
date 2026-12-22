@@ -1,8 +1,8 @@
 {
   "id": "com.filepilot.git",
   "name": "Git - FilePilot",
-  "version": "1.0.0",
-  "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; the history of any file; links to the commit on GitHub, GitLab, Bitbucket and others.",
+  "version": "1.1.0",
+  "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; uncommitted changes (also hand edits on a server) and branches; pull and switch, always asked first; workflow blocks to pull, check, commit, tag and pass the commit to later steps.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",
   "icon": "icon.png",
@@ -61,6 +61,311 @@
         "where": [
           "file-menu",
           "palette"
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "pull",
+        "title": "Git: pull",
+        "description": "Gets the new commits of the branch's remote into the repository (safely: fast-forward only, unless you choose merge). Stops when the folder has uncommitted changes.",
+        "group": "Server",
+        "icon": "Download",
+        "summary": "Pull {repo}",
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "mode",
+            "label": "How",
+            "type": "select",
+            "default": "ff-only",
+            "options": [
+              {
+                "value": "ff-only",
+                "label": "Fast-forward only (safe: stops if the branches went apart)"
+              },
+              {
+                "value": "merge",
+                "label": "Merge if needed"
+              }
+            ]
+          },
+          {
+            "key": "stopIfDirty",
+            "label": "Stop if there are uncommitted changes",
+            "type": "toggle",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitCommit",
+            "label": "The commit (from the last Git step)"
+          },
+          {
+            "key": "gitPulled",
+            "label": "How many commits were pulled (Git: pull)"
+          }
+        ]
+      },
+      {
+        "id": "check",
+        "title": "Git: check the repository",
+        "description": "Stops the workflow unless the repository is ready: on the right branch, no uncommitted changes, not behind its remote (it asks the remote first).",
+        "group": "Server",
+        "icon": "ShieldCheck",
+        "summary": "Check {repo} is ready",
+        "changes": false,
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "branch",
+            "label": "On the branch",
+            "type": "text",
+            "placeholder": "main (empty: any)"
+          },
+          {
+            "key": "dirty",
+            "label": "Stop if there are uncommitted changes",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "key": "behind",
+            "label": "Stop if it is behind its remote",
+            "type": "toggle",
+            "default": true
+          },
+          {
+            "key": "ahead",
+            "label": "Stop if commits are not pushed",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitBranch",
+            "label": "The branch (from the last Git step)"
+          },
+          {
+            "key": "gitCommit",
+            "label": "The commit (from the last Git step)"
+          }
+        ]
+      },
+      {
+        "id": "info",
+        "title": "Git: current commit",
+        "description": "Reads the current commit, branch, message, author and latest tag, for later steps: e.g. backup-{gitShortCommit}.zip, or a message saying what was deployed.",
+        "group": "Server",
+        "icon": "GitCommitHorizontal",
+        "summary": "Read the current commit of {repo}",
+        "changes": false,
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitCommit",
+            "label": "The commit (from the last Git step)"
+          },
+          {
+            "key": "gitShortCommit",
+            "label": "The current commit's short id"
+          },
+          {
+            "key": "gitBranch",
+            "label": "The branch (from the last Git step)"
+          },
+          {
+            "key": "gitMessage",
+            "label": "The current commit's message"
+          },
+          {
+            "key": "gitAuthor",
+            "label": "Who made the current commit"
+          },
+          {
+            "key": "gitTag",
+            "label": "The latest tag"
+          }
+        ]
+      },
+      {
+        "id": "changed",
+        "title": "Git: files changed since",
+        "description": "Lists the files changed since a commit, tag or branch (e.g. the last release), in the run log and for later steps.",
+        "group": "Server",
+        "icon": "FileDiff",
+        "summary": "Files of {repo} changed since {since}",
+        "changes": false,
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "since",
+            "label": "Since",
+            "type": "text",
+            "placeholder": "v1.2.0, a commit id, or origin/main",
+            "required": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitChangedFiles",
+            "label": "Files changed (one per line, deleted ones left out)"
+          },
+          {
+            "key": "gitChangedCount",
+            "label": "How many files changed"
+          }
+        ]
+      },
+      {
+        "id": "commit",
+        "title": "Git: commit changes",
+        "description": "Commits what changed in the repository with your message (it may use {date} and other values), and pushes it if you like.",
+        "group": "Server",
+        "icon": "GitCommitHorizontal",
+        "summary": "Commit {repo}: {message}",
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "message",
+            "label": "Message",
+            "type": "text",
+            "placeholder": "Backup of {date}",
+            "required": true
+          },
+          {
+            "key": "include",
+            "label": "Files",
+            "type": "select",
+            "default": "all",
+            "options": [
+              {
+                "value": "all",
+                "label": "All changes, new files too"
+              },
+              {
+                "value": "tracked",
+                "label": "Only files already in the repository"
+              }
+            ]
+          },
+          {
+            "key": "push",
+            "label": "Push it",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitCommit",
+            "label": "The commit (from the last Git step)"
+          }
+        ]
+      },
+      {
+        "id": "checkout",
+        "title": "Git: switch branch or tag",
+        "description": "Switches the repository to a branch, tag or commit, e.g. to deploy a release. Stops when there are uncommitted changes.",
+        "group": "Server",
+        "icon": "GitBranch",
+        "summary": "Switch {repo} to {ref}",
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "ref",
+            "label": "Branch, tag or commit",
+            "type": "text",
+            "placeholder": "main, v1.4.0",
+            "required": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitCommit",
+            "label": "The commit (from the last Git step)"
+          }
+        ]
+      },
+      {
+        "id": "tag",
+        "title": "Git: tag this commit",
+        "description": "Marks the current commit with a tag, e.g. deploy-{date}, and pushes the tag if you like.",
+        "group": "Server",
+        "icon": "Tag",
+        "summary": "Tag {repo} as {name}",
+        "fields": [
+          {
+            "key": "repo",
+            "label": "Repository",
+            "type": "location",
+            "pick": "folder",
+            "help": "The repository's folder (or one inside it), on this computer or an SFTP server"
+          },
+          {
+            "key": "name",
+            "label": "Tag",
+            "type": "text",
+            "placeholder": "deploy-{date}",
+            "required": true
+          },
+          {
+            "key": "note",
+            "label": "Note (makes an annotated tag)",
+            "type": "text"
+          },
+          {
+            "key": "push",
+            "label": "Push the tag",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "gitTag",
+            "label": "The tag made (Git: tag)"
+          }
         ]
       }
     ]
