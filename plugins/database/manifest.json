@@ -1,0 +1,213 @@
+{
+  "id": "com.filepilot.database",
+  "name": "Database explorer",
+  "version": "1.0.0",
+  "description": "MySQL, MariaDB, PostgreSQL and SQLite in FilePilot, reached through your SSH connection or directly: browse tables, edit, add and delete rows, see their structure, run SQL, export to CSV or JSON, back up and import .sql files, and find-and-replace an old web address without breaking WordPress settings. Right-click wp-config.php or .env to open a site's database; workflow blocks back up, export and run SQL.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "database",
+    "files:read",
+    "files:write"
+  ],
+  "panels": [
+    {
+      "id": "databases",
+      "title": "Databases",
+      "icon": "Database",
+      "server": true
+    },
+    {
+      "id": "browser",
+      "title": "Database",
+      "icon": "Database",
+      "tabOnly": true
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open-site-db",
+        "title": "Open this site's database",
+        "icon": "Database",
+        "files": "wp-config.php, .env, .env.local, .env.production, configuration.php",
+        "count": 1,
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      },
+      {
+        "id": "open-sqlite",
+        "title": "Open in Database explorer",
+        "icon": "Database",
+        "files": "*.sqlite, *.sqlite3, *.db, *.db3, *.s3db, *.sl3",
+        "count": 1,
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "backup",
+        "title": "Database: back up",
+        "description": "Writes the whole database (structure and rows) to a .sql.gz file in a folder on this computer; a later step can upload it or keep the newest few.",
+        "group": "Server",
+        "icon": "Archive",
+        "summary": "Back up {database} to {folder}",
+        "fields": [
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "which",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder",
+            "help": "A folder on this computer"
+          },
+          {
+            "key": "name",
+            "label": "File name",
+            "type": "text",
+            "default": "{database}-{date}.sql.gz",
+            "help": "{database}, {date} and {time} are filled in; .sql.gz is gzipped"
+          },
+          {
+            "key": "structureOnly",
+            "label": "Structure only (no rows)",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbBackupFile",
+            "label": "The backup file (Database: back up)"
+          },
+          {
+            "key": "dbRows",
+            "label": "Rows (from the last Database step)"
+          }
+        ]
+      },
+      {
+        "id": "export",
+        "title": "Database: export rows",
+        "description": "Saves the rows of a SELECT as a CSV or JSON file in a folder on this computer, e.g. yesterday's orders for a report.",
+        "group": "Server",
+        "icon": "FileOutput",
+        "summary": "Export rows of {database} to {folder}",
+        "fields": [
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "sql",
+            "label": "SELECT",
+            "type": "textarea",
+            "placeholder": "SELECT * FROM orders WHERE created_at >= CURRENT_DATE - INTERVAL 1 DAY"
+          },
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder",
+            "help": "A folder on this computer"
+          },
+          {
+            "key": "format",
+            "label": "As",
+            "type": "select",
+            "default": "csv",
+            "options": [
+              {
+                "value": "csv",
+                "label": "CSV (Excel, sheets)"
+              },
+              {
+                "value": "json",
+                "label": "JSON"
+              }
+            ]
+          },
+          {
+            "key": "name",
+            "label": "File name",
+            "type": "text",
+            "default": "export-{date}.csv",
+            "help": "{database}, {date} and {time} are filled in"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbExportFile",
+            "label": "The exported file (Database: export rows)"
+          },
+          {
+            "key": "dbRows",
+            "label": "Rows (from the last Database step)"
+          }
+        ]
+      },
+      {
+        "id": "query",
+        "title": "Database: run SQL",
+        "description": "Runs SQL on a database: a clean-up, a maintenance query, or a check whose first value later steps can use (and that can stop the workflow when it finds nothing).",
+        "group": "Server",
+        "icon": "Code2",
+        "summary": "Run SQL on {database}",
+        "fields": [
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "sql",
+            "label": "SQL",
+            "type": "textarea",
+            "placeholder": "DELETE FROM wp_options WHERE option_name LIKE '\\_transient\\_%'"
+          },
+          {
+            "key": "stopIfNone",
+            "label": "Stop the workflow (as failed) when it finds or changes no rows",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbRows",
+            "label": "Rows (from the last Database step)"
+          },
+          {
+            "key": "dbValue",
+            "label": "The first value of the result (Database: run SQL)"
+          }
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.9.0"
+}

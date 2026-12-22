@@ -382,3 +382,51 @@ Needs FilePilot 0.8.0 and git (on this computer; on the server for SFTP folders)
     git values; the run log lists each git command; no question during the run.
 13. Git: commit changes with “Backup {date}” and Push on; Git: tag this commit “deploy-{date}”.
 
+
+## Database explorer (1.0.0)
+
+Needs FilePilot 0.9.0. A MySQL / MariaDB database on a server you reach with SFTP (a hosting
+account's database), and if you can a PostgreSQL one and a SQLite file.
+
+1. Install it. Its review lists “Open databases”, “Read the files you run it on” and “Save files
+   next to them”.
+2. On the SFTP server, right-click the site's `wp-config.php` → **Open this site's database**.
+   FilePilot asks once to allow reaching databases through that server, then a tab opens with the
+   site's tables. The Databases panel lists it; Settings → Plugins does not show the password.
+3. A table: rows page by page; sort by a column; **Search all columns** and **WHERE** narrow them.
+   **Edit** a row, change one field, Save: only that field changes (check in SQL). **NULL** sets
+   NULL. **+ Row** adds one (empty fields take their default); the bin icon deletes after asking.
+4. **Structure**: columns, keys, indexes, and How it is made. **Open in SQL** puts it in the editor.
+5. **SQL**: `SELECT …; UPDATE …` gives a table and “n rows changed”; Recent keeps them. On a server
+   marked production, SQL that changes data asks for a second click; a SELECT does not.
+6. **Export** CSV, JSON and SQL of a searched table: the file holds the matching rows of all pages.
+   **Back up**: a `.sql.gz` file; Import it into an empty database: the same tables and rows.
+   Import a mysqldump file too. Stop on the progress card ends a long one.
+7. **Find and replace** the site's address (Count first, then Replace): the site still works,
+   widgets and theme settings included.
+8. **Add a database** by hand, directly (a cloud database) and through a server; a wrong password
+   says so; Change its settings fixes it.
+9. On a server whose SSH does not allow forwarding (`AllowTcpForwarding no`): opening says so.
+10. **Open a SQLite file** from this computer; right-click a `.sqlite` file on a server → Open in
+    Database explorer; change a row; **Save to server** puts it back.
+11. Workflows: **Database: back up** into a folder on this computer, then upload `{dbBackupFile}`;
+    **Database: run SQL** with “Stop the workflow when it finds no rows”.
+
+## Containers for Docker (1.0.0)
+
+Needs FilePilot 0.9.0 and a server with Docker that you reach with SFTP (your user in the
+`docker` group, or allowed `sudo` without a password for docker).
+
+1. Install it. Its review lists “Run commands on the server you run it on”.
+2. Connect to the server and open the **Docker** panel: FilePilot asks once to allow SSH commands,
+   then the containers show with state, health and ports. A server without Docker: it says so.
+   Without permission for Docker: it says how to fix it.
+3. **Restart**, **Stop**, **Start** a container (production servers ask first); the CPU and memory
+   button shows each one's use.
+4. The **shell** button: the SSH terminal opens a new tab inside the container.
+5. The **log** button: a tab with the last lines; Find marks a word; **Details** lists its folders
+   (Open shows a bind-mounted one in the file pane) and environment (passwords hidden).
+6. **All** → Compose: **Update** pulls and recreates; Down asks first. Images: pull one, remove an
+   unused one. Disk and clean-up: Remove dangling images says how much was freed.
+7. Workflows: **Docker Compose: update a project** after an upload; **Docker: run a command in a
+   container** (`php artisan migrate --force`) gives `{dockerOutput}`.

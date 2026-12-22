@@ -1,0 +1,220 @@
+{
+  "id": "com.filepilot.docker",
+  "name": "Containers for Docker",
+  "version": "1.0.0",
+  "description": "The Docker containers of the server you are on, beside its files: start, stop, restart, their logs and details, a shell in one (FilePilot's SSH terminal), their data folders in the file pane; Compose projects to start, update and stop; images, volumes, networks, disk use and clean-up. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker is a trademark of Docker, Inc.; this plugin is not made by Docker.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "permissions": [
+    "ssh"
+  ],
+  "panels": [
+    {
+      "id": "containers",
+      "title": "Docker",
+      "icon": "Container",
+      "server": true
+    },
+    {
+      "id": "docker",
+      "title": "Docker",
+      "icon": "Container",
+      "tabOnly": true
+    }
+  ],
+  "contributes": {
+    "steps": [
+      {
+        "id": "restart",
+        "title": "Docker: restart a container",
+        "description": "Restarts (or starts, or stops) a container on a server, e.g. after uploading its configuration.",
+        "group": "Server",
+        "icon": "RefreshCw",
+        "summary": "{action} {container} on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "container",
+            "label": "Container",
+            "type": "text",
+            "placeholder": "web",
+            "required": true
+          },
+          {
+            "key": "action",
+            "label": "Do",
+            "type": "select",
+            "default": "restart",
+            "options": [
+              {
+                "value": "restart",
+                "label": "Restart"
+              },
+              {
+                "value": "start",
+                "label": "Start"
+              },
+              {
+                "value": "stop",
+                "label": "Stop"
+              }
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dockerStatus",
+            "label": "The container's status after it (Docker: restart)"
+          }
+        ]
+      },
+      {
+        "id": "compose",
+        "title": "Docker Compose: update a project",
+        "description": "Pulls the newest images of a Compose project and recreates the containers that changed (or starts, restarts or stops it), e.g. after a new release.",
+        "group": "Server",
+        "icon": "Layers",
+        "summary": "{action} {file} on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "file",
+            "label": "Compose file or its folder",
+            "type": "text",
+            "placeholder": "/srv/app/compose.yaml",
+            "required": true
+          },
+          {
+            "key": "action",
+            "label": "Do",
+            "type": "select",
+            "default": "update",
+            "options": [
+              {
+                "value": "update",
+                "label": "Update: pull the images, then up -d"
+              },
+              {
+                "value": "up",
+                "label": "Start (up -d)"
+              },
+              {
+                "value": "restart",
+                "label": "Restart"
+              },
+              {
+                "value": "pull",
+                "label": "Only pull the images"
+              },
+              {
+                "value": "down",
+                "label": "Stop and remove (down)"
+              }
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dockerRunning",
+            "label": "Containers running after it (Docker Compose)"
+          }
+        ]
+      },
+      {
+        "id": "exec",
+        "title": "Docker: run a command in a container",
+        "description": "Runs a command inside a running container, e.g. php artisan migrate or a cache clear, and gives its output to later steps.",
+        "group": "Server",
+        "icon": "SquareTerminal",
+        "summary": "Run {command} in {container} on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "container",
+            "label": "Container",
+            "type": "text",
+            "placeholder": "app",
+            "required": true
+          },
+          {
+            "key": "command",
+            "label": "Command",
+            "type": "text",
+            "placeholder": "php artisan migrate --force",
+            "required": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dockerOutput",
+            "label": "What the command printed (Docker: run a command)"
+          }
+        ]
+      },
+      {
+        "id": "prune",
+        "title": "Docker: clean up",
+        "description": "Frees disk space on a server: stopped containers, leftover or unused images, or the build cache.",
+        "group": "Server",
+        "icon": "Trash2",
+        "summary": "Clean up Docker on {server}",
+        "fields": [
+          {
+            "key": "server",
+            "label": "Server",
+            "type": "connection",
+            "sshOnly": true
+          },
+          {
+            "key": "what",
+            "label": "Remove",
+            "type": "select",
+            "default": "images",
+            "options": [
+              {
+                "value": "images",
+                "label": "Dangling images (left over from updates)"
+              },
+              {
+                "value": "images-all",
+                "label": "Every image no container uses"
+              },
+              {
+                "value": "containers",
+                "label": "Stopped containers"
+              },
+              {
+                "value": "builder",
+                "label": "The build cache"
+              }
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dockerFreed",
+            "label": "Space freed (Docker: clean up)"
+          }
+        ]
+      }
+    ]
+  },
+  "min_app_version": "0.9.0"
+}
