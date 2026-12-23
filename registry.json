@@ -48,7 +48,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/database-v1.0.0/com.filepilot.database-1.0.0.zip",
-      "sha256": "b41ce0be4f74d3ed5df46f8b9db3c74080a47bb069d84bec2e4e7c38bdf38078",
+      "sha256": "cff9388cbe82f688c10a1c240c7d4b641425786d85a232f868a873f61873aa8e",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [

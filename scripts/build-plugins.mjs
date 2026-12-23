@@ -104,7 +104,10 @@ for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter
     }
     icon = `data:${manifest.icon.endsWith('.png') ? 'image/png' : 'image/svg+xml'};base64,${data.toString('base64')}`;
   }
-  const bytes = zip(await Promise.all(names.map(async (n) => [n, await readFile(join(dir, n))])));
+  // Text with \n line ends, as the repository keeps it: a build on Windows (where Git may
+  // check files out with \r\n) gives the same zip, and so the same sha256, as CI's.
+  const lf = (n, data) => (/\.(json|js|md|svg)$/.test(n) ? Buffer.from(data.toString('utf8').replace(/\r\n/g, '\n'), 'utf8') : data);
+  const bytes = zip(await Promise.all(names.map(async (n) => [n, lf(n, await readFile(join(dir, n)))])));
   const file = `${manifest.id}-${manifest.version}.zip`;
   await writeFile(join(distDir, file), bytes);
   const entry = {
