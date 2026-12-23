@@ -208,7 +208,14 @@ test('SQL tabs: results in a grid, messages, production asks twice', async () =>
   assert.deepEqual(plain(place.state), { server: 'p1' });
   await P.renderPanel('browser', place);
   await P.panelAction('browser', 'new-query', {}, place);
-  const html = (await P.panelAction('browser', 'run', { sql: 'SELECT 1 AS one; UPDATE t SET a = 1' }, place)).html;
+  // An UPDATE with no WHERE waits for a second word, then backs its table up and runs.
+  const asked = (await P.panelAction('browser', 'run', { sql: 'SELECT 1 AS one; UPDATE t SET a = 1' }, place)).html;
+  assert.match(asked, /changes <b>every row<\/b>/);
+  assert.ok(!P.record.grids.result, 'nothing ran yet');
+  const html = (await P.panelAction('browser', 'run-anyway', { sql: 'SELECT 1 AS one; UPDATE t SET a = 1' }, place)).html;
+  const shot = Object.values(P.record.db.snapshots)[0][0];
+  assert.match(shot.label, /^before SELECT 1 AS one; UPDATE t SET a = 1/);
+  assert.deepEqual(plain(P.record.db.snapshotTables), [['t']], 'only the table it changes');
   assert.match(html, /data-submit="run"/);
   assert.match(html, /<fp-grid data-grid="result">/);
   assert.deepEqual(plain(P.record.grids.result.rows), [[1]]);
@@ -250,4 +257,302 @@ test('SQLite files: only those given or chosen; workflow blocks back up and run 
   const none = await P.runStep('query', { database: 'app.sqlite', sql: 'DELETE FROM t WHERE 0', stopIfNone: true });
   assert.equal(none.outcome.status, 'error');
   assert.match(none.message, /found or changed no rows/);
+});
+
+test('SQL checks before running: every row, how many, the table changed; layout', () => {
+  assert.deepEqual(plain(H.withoutWhere("UPDATE t SET note = 'some where'; UPDATE t SET a = (SELECT 1 FROM u WHERE b); UPDATE t SET a = 1 WHERE id = 2")), ["UPDATE t SET note = 'some where'", 'UPDATE t SET a = (SELECT 1 FROM u WHERE b)'], 'a WHERE in a string or a subquery is not the statement’s');
+  assert.equal(H.countFor('UPDATE `t` SET a = 1 WHERE b > 2 LIMIT 5'), 'SELECT COUNT(*) FROM (SELECT 1 FROM `t` WHERE b > 2 LIMIT 5) x');
+  assert.equal(H.countFor("UPDATE t SET note = 'go somewhere' WHERE id IN (SELECT id FROM u WHERE x = 1)"), 'SELECT COUNT(*) FROM t WHERE id IN (SELECT id FROM u WHERE x = 1)');
+  assert.equal(H.countFor('UPDATE t SET a = (SELECT b FROM u WHERE u.id = 1)'), 'SELECT COUNT(*) FROM t');
+  assert.equal(H.countFor('delete from t where a = 1'), 'SELECT COUNT(*) FROM t where a = 1');
+  assert.equal(H.countFor('update t x set a = 1'), null, 'an alias: not counted');
+  assert.equal(H.countFor('UPDATE a JOIN b ON a.id = b.id SET a.x = 1'), null);
+  assert.equal(H.countFor('SELECT 1; DELETE FROM t'), null);
+  assert.equal(H.changedTable('SELECT 1; update `shop`.`wp_posts` set a = 1'), 'wp_posts');
+  assert.deepEqual(plain(H.statementsOf("update t set a = ';' where b = 1; -- c\nselect 1")), ["update t set a = ';' where b = 1", 'select 1']);
+  assert.equal(H.formatSql("select a, 'x where y' from t where a=1 and b=2 order by a; delete from u"), "SELECT a, 'x where y'\nFROM t\nWHERE a=1\n  AND b=2\nORDER BY a;\n\nDELETE FROM u");
+});
+
+test('structure: columns, new tables, CSV rows, undo', () => {
+  assert.deepEqual(plain(H.enumOptions("enum('a','it''s')")), [{ value: 'a', label: 'a' }, { value: "it's", label: "it's" }]);
+  assert.deepEqual(plain(H.alterColumnSql('mysql', '`s`.`t`', null, { name: 'age', type: 'int', nullable: true, def: '' })), ['ALTER TABLE `s`.`t` ADD COLUMN `age` int']);
+  // MariaDB shows a text default quoted: kept as it is, not quoted twice.
+  assert.deepEqual(plain(H.alterColumnSql('mysql', '`s`.`t`', { name: 'n', type: 'varchar(50)', nullable: false, def: "'x'" }, { name: 'name', type: 'varchar(80)', nullable: false, def: "'x'" })), ["ALTER TABLE `s`.`t` CHANGE COLUMN `n` `name` varchar(80) NOT NULL DEFAULT 'x'"]);
+  assert.deepEqual(plain(H.alterColumnSql('postgres', '"public"."t"', { name: 'n', type: 'text', nullable: true, def: null }, { name: 'name', type: 'varchar(80)', nullable: false, def: 'abc' })), [
+    'ALTER TABLE "public"."t" ALTER COLUMN "n" TYPE varchar(80) USING "n"::varchar(80)',
+    'ALTER TABLE "public"."t" ALTER COLUMN "n" SET NOT NULL',
+    `ALTER TABLE "public"."t" ALTER COLUMN "n" SET DEFAULT 'abc'`,
+    'ALTER TABLE "public"."t" RENAME COLUMN "n" TO "name"',
+  ]);
+  assert.deepEqual(plain(H.alterColumnSql('postgres', '"t"', { name: 'n', type: 'text', nullable: true, def: null }, { name: 'n', type: 'text', nullable: true, def: '' })), [], 'nothing changed');
+  assert.throws(() => H.alterColumnSql('sqlite', '"t"', { name: 'n', type: 'TEXT', nullable: true, def: null }, { name: 'n', type: 'INTEGER', nullable: true, def: '' }), /only rename/);
+  assert.throws(() => H.columnDef('mysql', { name: 'a', type: 'int; DROP TABLE x' }), /not a column type/);
+  assert.equal(H.createTableSql('mysql', '`s`.`x`', [{ name: 'id', type: 'bigint unsigned' }, { name: 'title', type: 'varchar(255)', nullable: false, def: "it's" }, { name: '', type: '' }], true), "CREATE TABLE `s`.`x` (\n  `id` bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  `title` varchar(255) NOT NULL DEFAULT 'it''s'\n)");
+  assert.equal(H.createTableSql('postgres', '"x"', [{ name: 'id', type: 'bigserial' }, { name: 'at', type: 'timestamptz', nullable: true, def: 'now()' }], true), 'CREATE TABLE "x" (\n  "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,\n  "at" timestamptz DEFAULT now()\n)');
+  assert.throws(() => H.createTableSql('postgres', '"x"', [{ name: 'id', type: 'uuid' }], true), /whole number/);
+  assert.throws(() => H.createTableSql('sqlite', '"x"', [{ name: 'a', type: 'TEXT' }, { name: 'A', type: 'TEXT' }], false), /Two columns/);
+
+  assert.deepEqual(plain(H.matchColumns(['First Name', 'EMAIL', 'zip'], ['first_name', 'email', 'id'])), ['first_name', 'email', null]);
+  assert.deepEqual(plain(H.matchColumns(['EMAIL', 'id', 'name'], ['ID', 'user_email', 'first_name', 'last_name'])), ['user_email', 'ID', null], 'a prefixed column; two that fit are left to choose');
+  const ins = H.csvInserts('mysql', '`s`.`t`', [['1', 'Ana', 'x'], ['2', '', 'y']], ['id', 'name', null], { name: true }, true);
+  assert.equal(ins[0].sql, 'INSERT INTO `s`.`t` (`id`, `name`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `id` = `id`');
+  assert.deepEqual(plain(ins.map((x) => x.params)), [['1', 'Ana'], ['2', null]], 'an empty cell is NULL where the column may be empty');
+  assert.equal(H.csvInserts('postgres', '"t"', [['1']], ['id'], {}, true)[0].sql, 'INSERT INTO "t" ("id") VALUES (?) ON CONFLICT DO NOTHING');
+  assert.equal(H.csvInserts('sqlite', '"t"', [['1']], ['id'], {}, false)[0].sql, 'INSERT INTO "t" ("id") VALUES (?)');
+  assert.throws(() => H.csvInserts('sqlite', '"t"', [['1']], [null], {}, true), /Match at least one/);
+
+  assert.deepEqual(plain(H.undoStatements('mysql', { ref: '`s`.`t`', kind: 'update', key: { id: 2 }, before: { name: 'Ben', email: null } })), [{ sql: 'UPDATE `s`.`t` SET `name` = ?, `email` = ? WHERE `id` = ? LIMIT 1', params: ['Ben', null, 2] }]);
+  assert.deepEqual(plain(H.undoStatements('postgres', { ref: '"t"', kind: 'delete', row: { id: 2, name: 'Ben' } })), [{ sql: 'INSERT INTO "t" ("id", "name") VALUES (?, ?)', params: [2, 'Ben'] }]);
+  assert.deepEqual(plain(H.undoStatements('sqlite', { ref: '"t"', kind: 'insert', key: { rowid: 9 } })), [{ sql: 'DELETE FROM "t" WHERE "rowid" = ?', params: [9] }]);
+  assert.deepEqual(plain(H.schemaDiff({ a: { cols: { id: 'int' }, rows: 1 }, b: { cols: { id: 'int' }, rows: 2 } }, { b: { cols: { id: 'bigint' }, rows: 2 }, c: { cols: {}, rows: 0 } })), [
+    { table: 'a', kind: 'only-a' },
+    { table: 'b', kind: 'columns', diffs: [{ column: 'id', a: 'int', b: 'bigint' }], rowsA: 2, rowsB: 2 },
+    { table: 'c', kind: 'only-b' },
+  ]);
+  assert.equal(H.wpPrefixOf([{ name: 'wp2_options' }, { name: 'wp2_users' }, { name: 'wp2_posts' }]), 'wp2_');
+});
+
+/**
+ * A pretend MySQL server holding `dbs` ({ database: { table: { cols, rows } } },
+ * cols as [name, type, nullable, key, extra]): enough of information_schema and
+ * of plain SELECTs for the plugin; changes answer "1 row".
+ */
+function pretendServer(dbs, log, extra = () => undefined) {
+  const tableOf = (sql) => sql.match(/FROM `(\w+)`\.`(\w+)`/);
+  return (sql, params) => {
+    log.push({ sql, params });
+    const own = extra(sql, params);
+    if (own !== undefined) return own;
+    if (sql === 'SHOW DATABASES') return { columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['information_schema'], ...Object.keys(dbs).map((d) => [d])] };
+    if (sql.startsWith('USE ')) return { columns: [], rows: [] };
+    if (sql.startsWith('SELECT TABLE_NAME, TABLE_TYPE')) return { columns: [], rows: Object.entries(dbs[params[0]] || {}).map(([t, x]) => [t, 'BASE TABLE', x.rows.length, 16384]) };
+    if (sql.startsWith('SELECT COLUMN_NAME, COLUMN_TYPE')) return { columns: [], rows: (dbs[params[0]]?.[params[1]]?.cols || []).map((c) => [c[0], c[1], c[2] ? 'YES' : 'NO', null, c[3] || '', c[4] || '']) };
+    if (sql.startsWith('SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE')) return { columns: [], rows: Object.entries(dbs[params[0]] || {}).flatMap(([t, x]) => x.cols.map((c) => [t, c[0], c[1]])) };
+    if (sql.startsWith('SHOW INDEX FROM')) {
+      const [, d, t] = sql.match(/`(\w+)`\.`(\w+)`/);
+      return { columns: [], rows: (dbs[d]?.[t]?.cols || []).filter((c) => c[3] === 'PRI').map((c) => [t, 0, 'PRIMARY', 1, c[0]]) };
+    }
+    if (sql.startsWith('SHOW CREATE')) return { columns: [], rows: [['t', 'CREATE TABLE …']] };
+    if (sql.includes('KEY_COLUMN_USAGE')) return { columns: [], rows: [] };
+    if (sql.startsWith('START TRANSACTION')) {
+      const n = sql.split(';\n').length - 2;
+      return [{ columns: [], rows: [] }, ...Array.from({ length: n }, () => ({ columns: [], rows: [], rowsAffected: 1, lastInsertId: 7 })), { columns: [], rows: [] }];
+    }
+    if (/^(UPDATE|DELETE|INSERT|ALTER|CREATE|DROP)/.test(sql)) return { columns: [], rows: [], rowsAffected: 1 };
+    if (sql.startsWith('SELECT COUNT(*) FROM `')) {
+      const [, d, t] = tableOf(sql);
+      return { columns: [{ name: 'n', type: 'BIGINT' }], rows: [[dbs[d]?.[t]?.rows.length ?? 0]] };
+    }
+    const m = sql.match(/^SELECT (.+?) FROM `(\w+)`\.`(\w+)`/);
+    if (m) {
+      const x = dbs[m[2]]?.[m[3]];
+      if (!x) return { columns: [], rows: [] };
+      const names = x.cols.map((c) => c[0]);
+      const pick = m[1] === '*' ? names : m[1].split(', ').map((c) => c.replace(/`/g, ''));
+      return { columns: pick.map((name) => ({ name, type: 'VARCHAR' })), rows: x.rows.map((r) => pick.map((c) => r[names.indexOf(c)])) };
+    }
+    return { columns: [], rows: [] };
+  };
+}
+
+const WP = {
+  wp_options: { cols: [['option_id', 'bigint unsigned', false, 'PRI', 'auto_increment'], ['option_name', 'varchar(191)'], ['option_value', 'longtext'], ['autoload', 'varchar(20)']], rows: [[1, 'siteurl', 'https://shop.test', 'yes'], [2, 'home', 'https://shop.test', 'yes'], [3, 'active_plugins', 'a:1:{i:0;s:19:"akismet/akismet.php";}', 'yes'], [4, 'stylesheet', 'twentyfour', 'yes'], [5, 'template', 'twentyfour', 'yes']] },
+  wp_users: { cols: [['ID', 'bigint unsigned', false, 'PRI', 'auto_increment'], ['user_login', 'varchar(60)'], ['user_email', 'varchar(100)'], ['display_name', 'varchar(250)']], rows: [[1, 'ana', 'ana@shop.test', 'Ana'], [2, 'ben', 'ben@shop.test', 'Ben']] },
+  wp_posts: { cols: [['ID', 'bigint unsigned', false, 'PRI', 'auto_increment'], ['post_author', 'bigint unsigned'], ['post_title', 'text'], ['post_status', "enum('publish','draft')"], ['note', 'varchar(50)', true]], rows: [[10, 1, 'Hello', 'publish', null], [11, 2, 'Soon', 'draft', 'x']] },
+};
+
+/** FilePilot with one MySQL login on the server "Dev" (p1) that sees `dbs`; its server tab drawn. */
+async function devServer(dbs, extra, more = {}) {
+  const log = [];
+  const P = await loadPlugin({ dir, connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }], database: { query: pretendServer(dbs, log, extra), ...more } });
+  await P.panelAction('databases', 'add-save', { label: 'Dev db', engine: 'mysql', via: 'p1', host: '', port: '', user: 'root', password: 'pw', database: Object.keys(dbs)[0], tls: 'prefer' }, { server: null });
+  const place = { state: P.record.tabs[0].state };
+  const id = JSON.parse(P.record.settings.databases)[0].id;
+  const html = await P.renderPanel('browser', place);
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  const openTable = (name) => act(html.match(new RegExp(`data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* ${name}"`))[1]);
+  return { P, log, place, id, html, act, openTable };
+}
+
+test('grid changes are kept to undo; read only stops changes, as the server does', async () => {
+  const { P, log, act, openTable } = await devServer({ shop: WP });
+  await openTable('wp_posts');
+  const g = P.record.grids.rows;
+  // Columns with their editors: a list for ENUM, the users for a WordPress author (a link too).
+  assert.deepEqual(plain(g.columns.find((c) => c.name === 'post_status').options), [{ value: 'publish', label: 'publish' }, { value: 'draft', label: 'draft' }]);
+  const author = g.columns.find((c) => c.name === 'post_author');
+  assert.equal(author.ref, 'wp_users');
+  assert.deepEqual(plain(author.options), [{ value: '1', label: 'Ana' }, { value: '2', label: 'Ben' }]);
+  assert.equal(g.columns.find((c) => c.name === 'ID').readOnly, true, 'a key numbered by itself');
+  assert.equal(g.columns.find((c) => c.name === 'note').nullable, true);
+
+  await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 1, values: { 2: 'Later' } }], deletes: [0] }) });
+  let html = await act('tool:changes');
+  assert.match(html, /Changed post_title of ID 11/);
+  assert.match(html, /Deleted ID 10/);
+  log.length = 0;
+  // Newest first: the delete is put back with every value it had.
+  html = await act('undo:0');
+  assert.equal(log.find((x) => x.sql.startsWith('START TRANSACTION')).sql, 'START TRANSACTION;\nINSERT INTO `shop`.`wp_posts` (`ID`, `post_author`, `post_title`, `post_status`, `note`) VALUES (?, ?, ?, ?, ?);\nCOMMIT;');
+  assert.deepEqual(plain(log.find((x) => x.sql.startsWith('START TRANSACTION')).params), [10, 1, 'Hello', 'publish', null]);
+  assert.match(html, /Undone: Deleted ID 10/);
+  log.length = 0;
+  await act('undo:1');
+  assert.deepEqual(plain(log.find((x) => x.sql.startsWith('START TRANSACTION')).params), ['Soon', 11]);
+  // Kept for next time.
+  assert.equal(JSON.parse(P.record.settings['ws:server:p1']).changes.filter((c) => c.undone).length, 2);
+
+  // Read only: opened again as such, nothing offered to change, and refused if sent anyway.
+  html = await act('readonly');
+  assert.equal(JSON.parse(P.record.settings.databases)[0].readOnly, true);
+  html = await openTable('wp_posts');
+  assert.equal(P.record.db.opened.at(-1).readOnly, true, 'the server holds the session read only');
+  assert.equal(P.record.grids.rows.editable, false);
+  assert.equal(P.record.grids.rows.insert, false);
+  assert.ok(!/csv-open/.test(html), 'no CSV import');
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 0, values: { 2: 'x' } }] }) });
+  assert.match(html, /open read only/);
+  html = await act('new-query');
+  html = await act('run', { sql: 'DELETE FROM wp_posts WHERE ID = 1' });
+  assert.match(html, /open read only/);
+});
+
+test('links between rows, quick open, pins; a CSV file into a table', async () => {
+  const { P, log, act, openTable } = await devServer({ shop: WP }, undefined, { table: { name: 'people.csv', columns: ['User Login', 'EMAIL', 'extra'], rows: [['cy', 'cy@shop.test', '1'], ['dee', '', '2']] } });
+  await openTable('wp_posts');
+  // ↗ on an author: the users table, showing that user.
+  log.length = 0;
+  let html = await act('grid-ref', { grid: 'rows', column: '1', name: 'post_author', value: '2' });
+  const sel = log.find((x) => x.sql.startsWith('SELECT * FROM `shop`.`wp_users`'));
+  assert.match(sel.sql, /WHERE `ID` = \?/);
+  assert.deepEqual(plain(sel.params), ['2']);
+  assert.match(html, /ID = 2/);
+
+  // Ctrl+P: a box to type in, Enter opens the first table that fits.
+  html = await act('quick');
+  assert.match(html, /class="dbx-quick"/);
+  assert.match(html, /name="qtables"[^>]*data-autofocus/);
+  assert.match(html, /data-shortcut="ctrl\+p"/);
+  html = await act('quick-open', { qtables: 'opt' });
+  assert.ok(!/class="dbx-quick"/.test(html), 'closed');
+  assert.match(html, /<h2>wp_options<\/h2>/);
+  html = await act('pin');
+  assert.match(html, /Pinned/);
+  assert.equal(JSON.parse(P.record.settings['ws:server:p1']).pinned[0].endsWith('#wp_options'), true);
+
+  // Import CSV: its columns matched by name, empty cells NULL where allowed, the table backed up first.
+  html = await openTable('wp_users');
+  html = await act('csv-open');
+  html = await act('csv-pick');
+  assert.match(html, /people\.csv/);
+  assert.match(html, /<option selected>user_login<\/option>/);
+  assert.match(html, /<option selected>user_email<\/option>/);
+  log.length = 0;
+  html = await act('csv-run', { 'map:0': 'user_login', 'map:1': 'user_email', 'map:2': '', skipKnown: true });
+  const tx = log.find((x) => x.sql.startsWith('START TRANSACTION'));
+  assert.equal(tx.sql, 'START TRANSACTION;\nINSERT INTO `shop`.`wp_users` (`user_login`, `user_email`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `user_login` = `user_login`;\nINSERT INTO `shop`.`wp_users` (`user_login`, `user_email`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `user_login` = `user_login`;\nCOMMIT;');
+  assert.deepEqual(plain(tx.params), ['cy', 'cy@shop.test', 'dee', ''], 'user_email may not be empty: kept as empty text');
+  assert.match(html, /Imported 2 rows into wp_users/);
+  assert.deepEqual(plain(P.record.db.snapshotTables), [['wp_users']]);
+});
+
+test('WordPress tools, structure changes, new tables', async () => {
+  const wpUsers = (sql) => (sql.startsWith('SELECT u.ID') ? { columns: [], rows: [[1, 'ana', 'ana@shop.test', 'a:1:{s:13:"administrator";b:1;}']] } : sql.startsWith('SELECT option_value FROM') ? undefined : undefined);
+  const { P, log, act, openTable } = await devServer({ shop: WP }, (sql, params) => {
+    const u = wpUsers(sql);
+    if (u) return u;
+    if (sql.startsWith('SELECT option_value FROM')) return { columns: [], rows: WP.wp_options.rows.filter((r) => r[1] === params[0]).map((r) => [r[2]]) };
+    return undefined;
+  });
+  let html = await act('tool:wp');
+  assert.match(html, /value="https:\/\/shop\.test"/);
+  assert.match(html, /1 plugin on/);
+  assert.match(html, />administrator</);
+  html = await act('wp:password:1', { 'pw:1': 'short' });
+  assert.match(html, /8 characters or more/);
+  log.length = 0;
+  html = await act('wp:password:1', { 'pw:1': 'a long new password' });
+  const up = log.find((x) => x.sql.startsWith('UPDATE'));
+  assert.equal(up.sql, "UPDATE `shop`.`wp_users` SET user_pass = MD5(?), user_activation_key = '' WHERE ID = ?");
+  assert.deepEqual(plain(up.params), ['a long new password', 1]);
+  assert.deepEqual(plain(P.record.db.snapshotTables.at(-1)), ['wp_users'], 'backed up first');
+  log.length = 0;
+  html = await act('wp:plugins-off');
+  const off = log.find((x) => x.sql.startsWith('START TRANSACTION'));
+  assert.match(off.sql, /INSERT INTO `shop`\.`wp_options` \(option_name, option_value, autoload\) VALUES \('_filepilot_active_plugins', \?, 'no'\);\nUPDATE `shop`\.`wp_options` SET option_value = 'a:0:\{\}' WHERE option_name = 'active_plugins'/);
+  assert.deepEqual(plain(off.params), ['a:1:{i:0;s:19:"akismet/akismet.php";}']);
+  html = await act('wp:address', { siteurl: 'shop.test', home: 'https://shop.test' });
+  assert.match(html, /start with http/);
+  html = await act('wp:moved', { home: 'https://new.shop.test/' });
+  assert.match(html, /value="https:\/\/shop\.test"/, 'the old address to find');
+  assert.match(html, /value="https:\/\/new\.shop\.test"/, 'the new one to put');
+
+  // Structure: a column added, one changed (backed up first), an index.
+  html = await openTable('wp_posts');
+  html = await act('view:structure');
+  html = await act('col-add');
+  log.length = 0;
+  html = await act('col-save', { cname: 'views', ctype: 'int unsigned', cdef: '0', cnull: false });
+  assert.equal(log.find((x) => x.sql.startsWith('ALTER')).sql, 'ALTER TABLE `shop`.`wp_posts` ADD COLUMN `views` int unsigned NOT NULL DEFAULT 0');
+  html = await act('col-edit:4');
+  assert.match(html, /Change note/);
+  log.length = 0;
+  html = await act('col-save', { cname: 'notes', ctype: 'varchar(100)', cdef: '', cnull: true });
+  assert.equal(log.find((x) => x.sql.startsWith('ALTER')).sql, 'ALTER TABLE `shop`.`wp_posts` CHANGE COLUMN `note` `notes` varchar(100)');
+  assert.deepEqual(plain(P.record.db.snapshotTables.at(-1)), ['wp_posts']);
+  log.length = 0;
+  html = await act('index-add', { ixcols: 'post_author, post_status', ixunique: false });
+  assert.equal(log.find((x) => x.sql.startsWith('CREATE')).sql, 'CREATE INDEX `idx_wp_posts_post_author_post_status` ON `shop`.`wp_posts` (`post_author`, `post_status`)');
+  html = await act('index-add', { ixcols: 'nope' });
+  assert.match(html, /no column named nope/);
+
+  // A new table: the SQL first (what was typed stays), then made and opened.
+  html = await act('tool:newtable');
+  html = await act('newtable-preview', { tname: 'notes', c0name: 'id', c0type: 'bigint unsigned', c0null: false, c0def: '', c1name: 'body', c1type: 'text', c1null: true, c1def: '', autoId: true });
+  assert.match(html, /CREATE TABLE `shop`\.`notes` \(\n  `id` bigint unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  `body` text\n\);/);
+  assert.match(html, /name="c1name"[^>]*value="body"/);
+  log.length = 0;
+  WP.notes = { cols: [['id', 'bigint unsigned', false, 'PRI', 'auto_increment'], ['body', 'text', true]], rows: [] };
+  html = await act('newtable-run', { tname: 'notes', c0name: 'id', c0type: 'bigint unsigned', c0null: false, c1name: 'body', c1type: 'text', c1null: true, autoId: true });
+  delete WP.notes;
+  assert.ok(log.some((x) => x.sql.startsWith('CREATE TABLE `shop`.`notes`')));
+  assert.match(html, /Made the table notes/);
+  assert.match(html, /<h2>notes<\/h2>/);
+});
+
+test('backups FilePilot made, per database; compare and copy two databases of one login', async () => {
+  const staging = { wp_options: { cols: WP.wp_options.cols, rows: [] }, wp_users: { cols: [...WP.wp_users.cols.slice(0, 3)], rows: [] } };
+  const { P, act, id } = await devServer({ shop: WP, staging });
+  let html = await act('tool:backups');
+  html = await act('backup-now');
+  assert.match(html, /Backed shop up/);
+  const name = `shop (${id})`;
+  assert.equal(P.record.db.snapshots[name].length, 1, 'kept under the database and its saved entry');
+  const file = P.record.db.snapshots[name][0].file;
+  assert.match(html, new RegExp(`data-action="restore:${file.replace(/\./g, '\\.')}"`));
+  html = await act(`restore:${file}`);
+  assert.deepEqual(plain(P.record.db.restored.map((r) => r.name)), [name]);
+  assert.equal(P.record.db.snapshots[name][0].label, 'before restoring a backup', 'what it was, in case');
+  html = await act('auto-backup', { autoBackup: false });
+  assert.match(html, /will not back up by itself/);
+  await act(`restore:${file}`);
+  assert.equal(P.record.db.snapshots[name].length, 2, 'no backup by itself now');
+  await act('auto-backup', { autoBackup: true });
+
+  // Compare with staging, then copy shop into it.
+  html = await act('tool:compare');
+  const other = `${id}|staging`;
+  html = await act('compare-run', { other });
+  assert.match(html, /wp_posts<\/td><td>only here/);
+  assert.match(html, /display_name: varchar\(250\) → —/);
+  const opened = P.record.db.opened.length;
+  html = await act('copy-to', { other });
+  assert.match(html, /Copied shop into staging/);
+  // One login sees both: each side on a handle of its own, closed after.
+  const own = P.record.db.opened.slice(opened);
+  assert.deepEqual(own.map((o) => o.database), ['shop', 'staging']);
+  const copy = P.record.db.copies[0];
+  assert.notEqual(copy.from, copy.to);
+  assert.ok(P.record.db.closed.includes(copy.from) && P.record.db.closed.includes(copy.to));
+  assert.ok(P.record.db.snapshots[`staging (${id})`][0].label.startsWith('before copying shop'), 'staging backed up first');
 });

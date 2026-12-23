@@ -42,7 +42,27 @@ A server's databases open together in one tab, laid out like a database app:
   `.sql` or `.sql.gz` file (mysqldump and pg_dump files work, triggers included).
 - **Find and replace** an old web address in every text column. WordPress's serialized settings
   (widgets, theme options) keep working: their lengths are written again.
+- **Columns get fitting editors**: a list for ENUM columns and for columns pointing to a small
+  table (a post's author shows the user's name), dates, yes/no, JSON. **↗** opens the row a value
+  points to; WordPress's links are known even though WordPress declares none.
+- **Ctrl+P** opens a table by typing part of its name. **☆** pins a table to the top of the list;
+  **Beside** shows another open table next to this one.
+- **SQL tabs** use FilePilot's editor, completing table and column names. **Run selection**,
+  **Explain**, **Format**, **Saved** SQL, and **Transaction** (changes wait for Commit or Roll back).
+- **Structure**: add, change and remove columns and indexes; **Tools → New table**.
+- **Import CSV** (Excel and Sheets save CSV) into a table: its columns are matched by name, and rows
+  whose key is there already can be left out.
+- **Tools** at the foot of the list: Find and replace, Backups FilePilot made, Undo saved changes,
+  Compare and copy (two databases of the same kind), WordPress tools, Users and permissions, Running now.
+- **WordPress tools**: the site's address (or "the site moved", changing it everywhere), a user's
+  password, a new administrator when you are locked out, all plugins off and back on, another theme,
+  clean-up (revisions, spam, expired transients…), what loads on every page, optimize and repair.
+- **Read only** (in a database's overview): the database server itself then refuses changes.
 
+**Safety.** Before imports, find and replace, clean-ups, deleting ten rows or more, column changes,
+emptying or deleting a table, FilePilot backs the database (or the table) up by itself on this
+computer; **Backups FilePilot made** restores one (the newest 20 are kept; turn it off there). SQL
+that changes every row, or 1,000 rows or more, shows how many first. Saved grid changes can be undone.
 On a server marked **production**, saving and importing are confirmed first, and SQL that changes
 data asks for a second click.
 

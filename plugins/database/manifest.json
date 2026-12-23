@@ -2,7 +2,7 @@
   "id": "com.filepilot.database",
   "name": "Database explorer",
   "version": "1.0.0",
-  "description": "MySQL, MariaDB, PostgreSQL and SQLite in FilePilot, reached through your SSH connection or directly: browse tables, edit, add and delete rows, see their structure, run SQL, export to CSV or JSON, back up and import .sql files, and find-and-replace an old web address without breaking WordPress settings. Right-click wp-config.php or .env to open a site's database; workflow blocks back up, export and run SQL.",
+  "description": "MySQL, MariaDB, PostgreSQL and SQLite in FilePilot, reached through your SSH connection or directly: tables as a spreadsheet to edit, structure, SQL with completion, exports, backups and imports (.sql and CSV), backups made by itself before risky changes, undo, WordPress tools, and find-and-replace that keeps WordPress settings valid. Right-click wp-config.php or .env to open a site's database; workflow blocks back up, export and run SQL.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
   "icon": "icon.png",

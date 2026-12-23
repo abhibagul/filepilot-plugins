@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { loadPlugin } from '../harness.mjs';
 
-const dir = new URL('../../plugins/docker/', import.meta.url);
+const dir = new URL('../../drafts/docker/', import.meta.url);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 async function helpers() {

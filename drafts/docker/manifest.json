@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "The Docker containers of the server you are on, beside its files: start, stop, restart, their logs and details, a shell in one (FilePilot's SSH terminal), their data folders in the file pane; Compose projects to start, update and stop; images, volumes, networks, disk use and clean-up. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker is a trademark of Docker, Inc.; this plugin is not made by Docker.",
   "author": "FilePilot",
-  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/drafts/docker",
   "icon": "icon.png",
   "entry": "index.js",
   "permissions": [

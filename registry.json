@@ -41,39 +41,14 @@
       "verified": true
     },
     {
-      "id": "com.filepilot.docker",
-      "name": "Containers for Docker",
-      "version": "1.0.0",
-      "description": "The Docker containers of the server you are on, beside its files: start, stop, restart, their logs and details, a shell in one (FilePilot's SSH terminal), their data folders in the file pane; Compose projects to start, update and stop; images, volumes, networks, disk use and clean-up. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker is a trademark of Docker, Inc.; this plugin is not made by Docker.",
-      "author": "FilePilot",
-      "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/docker-v1.0.0/com.filepilot.docker-1.0.0.zip",
-      "sha256": "033981045c35cb8cd7774bed9e2e8596afce6754ca11a2b85bd2fff27b5eec5f",
-      "tags": [],
-      "min_app_version": "0.9.0",
-      "permissions": [
-        "ssh"
-      ],
-      "adds": [
-        "Workflow step “Docker: restart a container”",
-        "Workflow step “Docker Compose: update a project”",
-        "Workflow step “Docker: run a command in a container”",
-        "Workflow step “Docker: clean up”",
-        "Panel “Docker”",
-        "Panel “Docker”"
-      ],
-      "icon": "data:image/png;base64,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",
-      "verified": true
-    },
-    {
       "id": "com.filepilot.database",
       "name": "Database explorer",
       "version": "1.0.0",
-      "description": "MySQL, MariaDB, PostgreSQL and SQLite in FilePilot, reached through your SSH connection or directly: browse tables, edit, add and delete rows, see their structure, run SQL, export to CSV or JSON, back up and import .sql files, and find-and-replace an old web address without breaking WordPress settings. Right-click wp-config.php or .env to open a site's database; workflow blocks back up, export and run SQL.",
+      "description": "MySQL, MariaDB, PostgreSQL and SQLite in FilePilot, reached through your SSH connection or directly: tables as a spreadsheet to edit, structure, SQL with completion, exports, backups and imports (.sql and CSV), backups made by itself before risky changes, undo, WordPress tools, and find-and-replace that keeps WordPress settings valid. Right-click wp-config.php or .env to open a site's database; workflow blocks back up, export and run SQL.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/database-v1.0.0/com.filepilot.database-1.0.0.zip",
-      "sha256": "5ca520c529ec103591927b0520680eb49cbad2d97f61c34f3725623ad537a564",
+      "sha256": "b41ce0be4f74d3ed5df46f8b9db3c74080a47bb069d84bec2e4e7c38bdf38078",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [

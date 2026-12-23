@@ -25,9 +25,8 @@ filepilot-plugins/
 | `plugins/tor` | Tor | internet, open programs, route connections | The Tor panel: chosen connections (or all) through Tor, a new address on demand; workflow blocks |
 | `plugins/git` | Git - FilePilot | run git (read; changes confirmed) | A Git bar above Git folders, a History tab with compare, file history, links to GitHub/GitLab/Bitbucket |
 | `plugins/database` | Database explorer | open databases, read and write files | MySQL, MariaDB, PostgreSQL and SQLite through SSH or directly: tables, rows, SQL, exports, backups, imports, find and replace; right-click "Open this site's database"; workflow blocks |
-| `plugins/docker` | Containers for Docker | SSH commands | The Docker panel of the server you are on: containers, logs, a shell, Compose projects, images, volumes, clean-up; workflow blocks |
 
-`drafts/` holds plugins that are ready but not in the catalogue yet (Open in Terminal, Editor over SSH, Compare files); move one into `plugins/` to list it.
+`drafts/` holds plugins that are ready but not in the catalogue yet (Open in Terminal, Editor over SSH, Compare files, Containers for Docker); move one into `plugins/` to list it.
 
 Each folder has a README for users. To change one:
 
