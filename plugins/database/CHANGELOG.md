@@ -6,6 +6,12 @@
 - **Databases panel** reorganised: the server you are on first, with its databases, **Find its sites' databases** (found and opened right there) and Add one by hand; then the other saved databases by server, those reached directly and SQLite files. A database's **Settings** can be changed (the password stays unless a new one is given). Clicking a database opens its server's tab on that database.
 - **Drag to resize**: the table list, the SQL editor's height, the column beside Structure, and the two tables of Beside; FilePilot keeps the sizes. (Needs FilePilot 0.9.1; before that they keep their sizes.)
 - **Keyboard shortcuts** (with FilePilot 0.9.1): Ctrl+Alt+D shows the Databases panel; Ctrl+Alt+Shift+D opens the database of the selected wp-config.php or .env.
+- **Copy to staging** (WordPress): this site into another database, its address put right everywhere (page builders' JSON-escaped data and a staging folder of the live site too), staging's own address kept, search engines asked to stay away; staging backed up first.
+- **Diagram** of the tables and their links; **Routines**: procedures, functions, events, triggers and views with their definitions; a table's **triggers** in Structure.
+- **Stop** a running query in an SQL tab (the server cancels it).
+- **Workflow blocks**: run a .sql file (restore), copy into another database, find and replace, WordPress: copy a site to staging; each backs the database up first.
+- On a **production** server every change asks first.
+- On PostgreSQL a row added in the grid can be undone.
 - Fixed: an empty bar along the bottom of the database tab. **Ctrl+P** is now a button beside Find a table.
 
 ## 1.0.0

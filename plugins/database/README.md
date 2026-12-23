@@ -10,8 +10,11 @@ database, your host's "remote MySQL") opens directly.
 - **Right-click a site's settings file** — `wp-config.php`, `.env`, `configuration.php` (Joomla) —
   and choose **Open this site's database**. The plugin reads the database, user and password from
   it and opens the database through the server you are on.
-- **Databases** in the activity bar: **Add a database** by hand (through a saved SFTP connection,
-  or directly), or **Open a SQLite file**. Right-click a `.sqlite` or `.db` file to open it too; one
+- **Databases** in the activity bar (**Ctrl+Alt+D**): with an SSH server open, **This server** lists its
+  databases and **Find its sites' databases** reads its sites' settings files and offers each one,
+  opened with one click. Below, your other saved databases by server, those reached directly, and
+  SQLite files; **Settings** changes one (its password stays unless you give a new one). **Add a
+  database** by hand (through a saved SFTP connection, or directly), or **Open a SQLite file**. Right-click a `.sqlite` or `.db` file to open it too; one
   on a server opens as a copy, and **Save to server** puts your changes back.
 
 Passwords are kept in your system's keychain, never in the plugin's settings.
@@ -42,6 +45,13 @@ A server's databases open together in one tab, laid out like a database app:
   `.sql` or `.sql.gz` file (mysqldump and pg_dump files work, triggers included).
 - **Find and replace** an old web address in every text column. WordPress's serialized settings
   (widgets, theme options) keep working: their lengths are written again.
+- **Structure**, laid out to read: every column (name, type, NULL, default; key, auto, indexed and the
+  table it points to) and index in full, a column changed or added in its own row, triggers, the
+  definition folded away; beside them the table at a glance, **Related tables** both ways (what it
+  points to, what points to it) as links that open them, actions and the danger zone.
+- **Drag to resize** the table list, the SQL editor's height, the cell panel, the column beside
+  Structure and the tables of Beside; FilePilot keeps the sizes.
+- **Stop** a running query: the server cancels it.
 - **Columns get fitting editors**: a list for ENUM columns and for columns pointing to a small
   table (a post's author shows the user's name), dates, yes/no, JSON. **↗** opens the row a value
   points to; WordPress's links are known even though WordPress declares none.
@@ -52,14 +62,22 @@ A server's databases open together in one tab, laid out like a database app:
 - **Structure**: add, change and remove columns and indexes; **Tools → New table**.
 - **Import CSV** (Excel and Sheets save CSV) into a table: its columns are matched by name, and rows
   whose key is there already can be left out.
-- **Tools** at the foot of the list: Find and replace, Backups FilePilot made, Undo saved changes,
-  Compare and copy (two databases of the same kind), WordPress tools, Users and permissions, Running now.
+- **Tools** at the foot of the list: New table, Find and replace, Copy this site to staging, Backups
+  FilePilot made, Undo saved changes, Compare and copy (two databases of the same kind), Diagram,
+  Routines, WordPress tools, Users and permissions, Running now.
+- **Copy to staging** (WordPress): this site into another database, on this server or another. The
+  staging database is backed up first, the site's tables are copied, its address is put right
+  everywhere (inside saved settings and page builders' data too, also when staging is a folder of
+  the live site), staging keeps its own address, and search engines are asked to stay away.
+- **Diagram**: the tables and how they link (foreign keys, and how WordPress links its tables);
+  click one to open it. **Routines**: stored procedures, functions, events, triggers and views with
+  their definitions (backups leave procedures out: keep their text).
 - **WordPress tools**: the site's address (or "the site moved", changing it everywhere), a user's
   password, a new administrator when you are locked out, all plugins off and back on, another theme,
   clean-up (revisions, spam, expired transients…), what loads on every page, optimize and repair.
 - **Read only** (in a database's overview): the database server itself then refuses changes.
 
-**Safety.** Before imports, find and replace, clean-ups, deleting ten rows or more, column changes,
+**Safety.** On a server marked **production**, every change asks first. Before imports, find and replace, clean-ups, deleting ten rows or more, column changes,
 emptying or deleting a table, FilePilot backs the database (or the table) up by itself on this
 computer; **Backups FilePilot made** restores one (the newest 20 are kept; turn it off there). SQL
 that changes every row, or 1,000 rows or more, shows how many first. Saved grid changes can be undone.
@@ -73,6 +91,14 @@ data asks for a second click.
 - **Database: export rows** — a SELECT's rows as CSV or JSON; `{dbExportFile}`.
 - **Database: run SQL** — a clean-up or a check; `{dbRows}` and `{dbValue}` (its first value), and it
   can stop the workflow when it finds nothing.
+- **Database: run a .sql file (restore)** — e.g. `{dbBackupFile}` from a backup step.
+- **Database: copy into another** — all its tables or some, e.g. live into staging.
+- **Database: find and replace** — serialized settings kept valid.
+- **WordPress: copy a site to staging** — the whole of Copy to staging, e.g. every night;
+  `{dbStagingAddress}`.
+
+The blocks that change a database back it up into FilePilot first; one on a production server only
+when the workflow may change production servers. Test runs do not run them.
 
 ## Good to know
 

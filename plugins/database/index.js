@@ -478,11 +478,13 @@ const CHANGES = 100;
 const BIG_CHANGE = 1000;
 
 /** Tool tabs, by kind: their titles. */
-const TOOL_TABS = { staging: 'Copy to staging', newtable: 'New table', backups: 'Backups', changes: 'Saved changes', compare: 'Compare and copy', wp: 'WordPress', users: 'Users', activity: 'Running now' };
+const TOOL_TABS = { diagram: 'Diagram', routines: 'Routines', staging: 'Copy to staging', newtable: 'New table', backups: 'Backups', changes: 'Saved changes', compare: 'Compare and copy', wp: 'WordPress', users: 'Users', activity: 'Running now' };
 
 /** The Tools menu at the foot of the list: [tool, label]. */
 const TOOL_MENU = [
   ['newtable', 'New table'],
+  ['diagram', 'Diagram of the tables'],
+  ['routines', 'Routines, triggers and views'],
   ['replace', 'Find and replace'],
   ['staging', 'Copy this site to staging'],
   ['backups', 'Backups FilePilot made'],
@@ -494,7 +496,7 @@ const TOOL_MENU = [
 ];
 
 /** The mark before a tool tab's title. */
-const TAB_MARKS = { staging: '⇉', replace: '⇄', add: '+', newtable: '+', backups: '⛁', changes: '↶', compare: '≠', wp: 'W', users: '☺', activity: '◔', csv: '⇪' };
+const TAB_MARKS = { diagram: '⊞', routines: 'ƒ', staging: '⇉', replace: '⇄', add: '+', newtable: '+', backups: '⛁', changes: '↶', compare: '≠', wp: 'W', users: '☺', activity: '◔', csv: '⇪' };
 
 /** The name a database's backups are kept under: its name and the saved entry, so two "shop" databases never share them. */
 const snapName = (n) => `${n.label} (${n.entry.id})`;
@@ -957,6 +959,28 @@ code.dbx-def-v { display: inline-block; max-width: 170px; overflow: hidden; text
 .dbx-stackbtn { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
 .dbx-stackbtn button { justify-content: flex-start; }
 .dbx-col .dbx-danger { margin-top: 0; }
+/* The diagram: boxes (buttons) over a drawing of the lines. */
+.dbx-dg { position: relative; flex-shrink: 0; }
+svg.dbx-dg-lines { position: absolute; left: 0; top: 0; overflow: visible; }
+svg.dbx-dg-lines path { fill: none; stroke: color-mix(in srgb, var(--fp-info) 65%, var(--fp-border)); stroke-width: 1.5; }
+svg.dbx-dg-lines path.inf { stroke-dasharray: 5 4; stroke: var(--fp-border-2); }
+.dbx-dg-box { position: absolute; border: 1px solid var(--fp-border-2); border-radius: 10px; background: var(--fp-card); box-shadow: 0 2px 6px rgba(0,0,0,.06); overflow: hidden; display: flex; flex-direction: column; }
+.dbx-dg-box:hover { border-color: var(--fp-brand); }
+.dbx-dg-head { flex: none; display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 0; border-bottom: 1px solid var(--fp-border); background: var(--fp-sunken); font-weight: 600; font-size: 12.5px; justify-content: flex-start; text-align: left; }
+button.dbx-dg-head:hover { background: var(--fp-selected); }
+.dbx-dg-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-dg-head small { color: var(--fp-muted); font: 400 10.5px 'Fira Code', ui-monospace, monospace; }
+.dbx-dg-row { height: 22px; padding: 0 10px; display: flex; align-items: center; font: 11.5px 'Fira Code', ui-monospace, monospace; color: var(--fp-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-dg-row.key { color: var(--fp-text); font-weight: 600; }
+.dbx-dg-row.key::before { content: '🔑'; font-size: 9px; margin-right: 5px; }
+.dbx-dg-row.more { color: var(--fp-muted); font-style: italic; }
+.dbx-dg-alone { display: flex; flex-wrap: wrap; gap: 6px; }
+.dbx-dg-alone button { height: 26px; padding: 0 10px; font: 11.5px 'Fira Code', ui-monospace, monospace; }
+li.dbx-rt code { font-weight: 600; }
+.dbx-rt-mark { width: 22px; flex: none; color: var(--fp-muted); font-size: 11px; text-align: center; }
+.dbx-rt-about { font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+li.dbx-rt-def { display: block !important; padding: 0 6px 8px !important; }
+li.dbx-rt-def .dbx-pre { max-height: 300px; }
 .dbx-ro { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--fp-border); background: var(--fp-card); }
 .dbx-ro > span { flex: 1; color: var(--fp-muted); font-size: 12px; }
 </style>`;
@@ -1072,6 +1096,8 @@ async function renderBrowser(ctx) {
     else if (tab.kind === 'replace') main = drawReplaceTab(ws, tab, production);
     else if (tab.kind === 'add') main = `<div class="dbx-scroll">${await entryForm(null, server)}</div>`;
     else if (tab.kind === 'wp') main = `<div class="dbx-scroll">${await drawWordPress(ws, tab, production)}</div>`;
+    else if (tab.kind === 'diagram') main = await drawDiagram(ws, tab);
+    else if (tab.kind === 'routines') main = await drawRoutines(ws, tab);
     else if (tab.kind === 'staging') main = `<div class="dbx-scroll">${await drawStaging(ws, tab, production)}</div>`;
     else if (tab.kind === 'changes') main = `<div class="dbx-scroll">${await drawChanges(ws)}</div>`;
     else if (tab.kind === 'backups') main = `<div class="dbx-scroll">${await drawBackups(ws, tab)}</div>`;
@@ -1120,6 +1146,7 @@ async function drawOverview(ws, production) {
       ${act('tool:replace', `${icon('Replace')} Find and replace`, 'E.g. a site’s old address')}
       ${wpPrefixOf(list) ? act('tool:wp', `${icon('Globe')} WordPress tools`, 'Address, users, rescue, clean-up') + act('tool:staging', `${icon('Layers')} Copy to staging`, 'This site into another database, its address put right') : ''}
       ${act('tool:backups', `${icon('History')} Backups FilePilot made`, 'Restore one made before a change')}
+      ${act('tool:diagram', `${icon('Waypoints')} Diagram`, 'Its tables and how they link')}
       ${n.entry.readOnly ? '' : act('tool:newtable', `${icon('Plus')} New table`, 'Columns, types and a key')}
     </div>
     <div class="dbx-ro"><label class="fp-check"><input type="checkbox" data-action="readonly" ${n.entry.readOnly ? 'checked' : ''}> Read only</label><span>${n.entry.readOnly ? 'The server refuses any change to it in this tab, and FilePilot offers none.' : 'For a look without risk: the server itself then refuses changes.'}</span></div>
@@ -1329,6 +1356,8 @@ async function drawStructure(ws, tab, n, d, production, isTable) {
     <div class="dbx-tw"><table class="dbx-st"><thead><tr><th>Name</th><th>Columns</th><th>Kind</th><th></th></tr></thead><tbody>${idxRows || '<tr><td colspan="4" class="dbx-none">No indexes.</td></tr>'}</tbody></table></div>
     ${ro ? '' : `<div class="dbx-sec-f"><input name="ixcols" placeholder="New index on: email  or  last_name, first_name" data-submit="index-add" aria-label="Columns of a new index"><label class="fp-check"><input type="checkbox" name="ixunique"> Unique</label>${btn('index-add', `${icon('Plus')} Add index`)}</div>`}</section>`;
 
+  if (!tab.triggers) tab.triggers = await triggersOf(e, tab.table).catch(() => []);
+  const triggers = tab.triggers.length ? `<section class="dbx-sec"><div class="dbx-sec-h"><b>Triggers</b><span class="dbx-count">${tab.triggers.length}</span></div><div class="dbx-tw"><table class="dbx-st"><thead><tr><th>Name</th><th>When</th><th></th></tr></thead><tbody>${tab.triggers.map((t, i) => `<tr><td><b class="fp-mono">${esc(t.name)}</b></td><td>${esc(t.when)}</td><td class="dbx-acts">${btn(`trigger-sql:${i}`, 'Open in SQL', 'class="dbx-ghost"')}</td></tr>`).join('')}</tbody></table></div><div class="dbx-sec-f fp-hint">They run by themselves when rows change; backups FilePilot makes keep MySQL's.</div></section>` : '';
   const definition = d.create ? `<details class="dbx-sec dbx-def"><summary class="dbx-sec-h"><b>Definition</b><span class="dbx-count">${esc(tab.table.type === 'view' ? 'CREATE VIEW' : 'CREATE TABLE')}</span><span style="flex:1"></span></summary><pre class="dbx-pre">${esc(d.create)}</pre><div class="dbx-sec-f">${btn('create-to-sql', `${icon('Code2')} Open in an SQL tab`)}</div></details>` : '';
 
   const t = tab.table;
@@ -1345,7 +1374,7 @@ async function drawStructure(ws, tab, n, d, production, isTable) {
     ${outLinks.length || inLinks.length ? `${outLinks.length ? `<div class="dbx-rel-h">Points to</div><ul class="dbx-links">${outLinks.join('')}</ul>` : ''}${inLinks.length ? `<div class="dbx-rel-h">Pointed to by</div><ul class="dbx-links">${inLinks.join('')}</ul>` : ''}${wpNote}` : '<div class="dbx-sec-f dbx-none">No links to other tables.</div>'}</section>`;
   const actions = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Actions</b></div><div class="dbx-stackbtn">${btn('tool:backup-table', `${icon('Archive')} Back up this table`)}${d.create ? btn('create-to-sql', `${icon('Code2')} Definition in an SQL tab`) : ''}${btn('tool:backups', `${icon('History')} Backups FilePilot made`)}</div></section>`;
 
-  return `<div class="dbx-struct"><div class="dbx-col">${columns}${indexes}${definition}</div>
+  return `<div class="dbx-struct"><div class="dbx-col">${columns}${indexes}${triggers}${definition}</div>
     <div class="dbx-col dbx-col-side" data-resize="structure-side" data-resize-edge="left" data-resize-min="260" data-resize-max="640" data-resize-label="Width of the column beside">${summary}${related}${actions}${isTable && !e.readOnly ? dangerZone(t.name, production, ws.autoBackup !== false) : ''}</div></div>`;
 }
 
@@ -1420,6 +1449,215 @@ function drawReplaceTab(ws, tab, production) {
 }
 
 /** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
+// ── The whole database at a glance: its links, its routines ───────────────
+
+/** Every link between the tables of a database: declared foreign keys, and WordPress's. [{ table, column, to, toColumn, inferred }] */
+async function allLinks(n, list) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  let rows = [];
+  if (engine === 'mysql') rows = rowsOf(await q(e, 'SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL', [n.where], 5000).catch(() => []));
+  else if (engine === 'postgres') rows = rowsOf(await q(e, "SELECT cl.relname, a.attname, cf.relname, af.attname FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_class cf ON cf.oid = c.confrelid JOIN pg_namespace ns ON ns.oid = cl.relnamespace JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = c.confkey[1] WHERE c.contype = 'f' AND ns.nspname = ?", [n.where || 'public'], 5000).catch(() => []));
+  else for (const t of list.filter((x) => x.type === 'table').slice(0, 200)) for (const f of rowsOf(await q(e, `PRAGMA foreign_key_list(${qi(engine, t.name)})`).catch(() => []))) rows.push([t.name, f[3], f[2], f[4]]);
+  const out = rows.map((r) => ({ table: String(r[0]), column: String(r[1]), to: String(r[2]), toColumn: String(r[3]), inferred: false }));
+  const names = new Set(list.map((t) => t.name));
+  const prefix = wpPrefixOf(list);
+  if (prefix) for (const l of wpLinks(prefix)) if (names.has(l.table) && names.has(l.to) && !out.some((o) => o.table === l.table && o.column === l.column)) out.push({ ...l, inferred: true });
+  return out.filter((l) => names.has(l.table) && names.has(l.to));
+}
+
+/** The primary key columns of each table: { table: [columns] }. */
+async function primaryKeys(n, list) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  const out = {};
+  let rows = [];
+  if (engine === 'mysql') rows = rowsOf(await q(e, "SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND CONSTRAINT_NAME = 'PRIMARY' ORDER BY TABLE_NAME, ORDINAL_POSITION", [n.where], 5000).catch(() => []));
+  else if (engine === 'postgres') rows = rowsOf(await q(e, "SELECT cl.relname, a.attname FROM pg_index i JOIN pg_class cl ON cl.oid = i.indrelid JOIN pg_namespace ns ON ns.oid = cl.relnamespace JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indisprimary AND ns.nspname = ?", [n.where || 'public'], 5000).catch(() => []));
+  else for (const t of list.filter((x) => x.type === 'table').slice(0, 200)) for (const c of rowsOf(await q(e, `PRAGMA table_info(${qi(engine, t.name)})`).catch(() => []))) if (Number(c[5]) > 0) rows.push([t.name, c[1]]);
+  for (const [t, c] of rows) (out[String(t)] ||= []).push(String(c));
+  return out;
+}
+
+const BOX_W = 210;
+const ROW_H = 22;
+const HEAD_H = 32;
+const GAP_X = 64;
+const GAP_Y = 22;
+const ROWS_MAX = 8;
+
+/**
+ * Where each linked table goes: the tables pointed to on the left, those
+ * pointing to them further right (by the longest chain of links), each column
+ * ordered by where its tables' neighbours are. { boxes: [{ table, x, y, h, rows }], width, height }
+ */
+function layoutDiagram(links, keys) {
+  const tables = [...new Set(links.flatMap((l) => [l.table, l.to]))].sort();
+  const parents = new Map(tables.map((t) => [t, new Set()]));
+  for (const l of links) if (l.table !== l.to) parents.get(l.table).add(l.to);
+  // Rank: 0 for tables that point nowhere, else one more than the furthest they point to (cycles cut).
+  const rank = new Map();
+  const visit = (t, path = new Set()) => {
+    if (rank.has(t)) return rank.get(t);
+    if (path.has(t)) return 0;
+    path.add(t);
+    let r = 0;
+    for (const p of parents.get(t)) r = Math.max(r, visit(p, path) + 1);
+    path.delete(t);
+    rank.set(t, r);
+    return r;
+  };
+  tables.forEach((t) => visit(t));
+  const cols = [];
+  for (const t of tables) (cols[rank.get(t)] ||= []).push(t);
+  // Each table's rows: its key, then the columns that link (from or to it).
+  const boxRows = (t) => {
+    const linked = new Set([...links.filter((l) => l.table === t).map((l) => l.column), ...links.filter((l) => l.to === t).map((l) => l.toColumn)]);
+    const all = [...new Set([...(keys[t] || []), ...[...linked].sort()])];
+    return all.length > ROWS_MAX ? [...all.slice(0, ROWS_MAX - 1), `+${all.length - ROWS_MAX + 1} more`] : all;
+  };
+  const pos = new Map();
+  const boxes = [];
+  let height = 0;
+  cols.forEach((col, c) => {
+    if (!col) return;
+    // Near the tables they point to (their middle), so lines cross less.
+    const centre = (t) => {
+      const ys = [...parents.get(t)].map((p) => pos.get(p)).filter(Boolean).map((b) => b.y + b.h / 2);
+      return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Infinity;
+    };
+    if (c > 0) col.sort((a, b) => centre(a) - centre(b) || a.localeCompare(b));
+    let y = 0;
+    for (const t of col) {
+      const rows = boxRows(t);
+      const h = HEAD_H + rows.length * ROW_H + 8;
+      const box = { table: t, x: c * (BOX_W + GAP_X), y, h, rows };
+      pos.set(t, box);
+      boxes.push(box);
+      y += h + GAP_Y;
+    }
+    height = Math.max(height, y - GAP_Y);
+  });
+  return { boxes, width: Math.max(0, cols.length * (BOX_W + GAP_X) - GAP_X), height: Math.max(0, height) };
+}
+
+/** The line of a link: from its column in one box to the column it points to in another. */
+function linkPath(layout, l) {
+  const a = layout.boxes.find((b) => b.table === l.table);
+  const b = layout.boxes.find((x) => x.table === l.to);
+  if (!a || !b) return '';
+  const rowY = (box, col) => {
+    const i = box.rows.indexOf(col);
+    return box.y + HEAD_H + (i < 0 ? 0 : i) * ROW_H + ROW_H / 2;
+  };
+  const y1 = rowY(a, l.column);
+  const y2 = rowY(b, l.toColumn);
+  if (a === b) {
+    // To itself (a reply to a comment): a loop on its right.
+    const x = a.x + BOX_W;
+    return `M ${x} ${y1} C ${x + 40} ${y1}, ${x + 40} ${y2}, ${x} ${y2}`;
+  }
+  const [x1, x2] = a.x > b.x ? [a.x, b.x + BOX_W] : [a.x + BOX_W, b.x];
+  const mid = (x1 + x2) / 2;
+  return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
+}
+
+async function drawDiagram(ws, tab) {
+  const n = nodeOf(ws, tab.node);
+  const list = await nodeTables(ws, n);
+  if (!tab.links) {
+    tab.links = await allLinks(n, list);
+    tab.keys = await primaryKeys(n, list);
+  }
+  const links = tab.links;
+  const prefix = prefixOf(list);
+  const short = (t) => (prefix && t.startsWith(prefix) ? t.slice(prefix.length) : t);
+  const openIdx = (t) => list.findIndex((x) => x.name === t);
+  const layout = layoutDiagram(links, tab.keys || {});
+  const linked = new Set(layout.boxes.map((b) => b.table));
+  const alone = list.filter((t) => !linked.has(t.name));
+  const head = `<div class="fp-between"><div><div class="dbx-cap" style="padding:0">Diagram</div><h2>${esc(n.label)}</h2><span class="fp-muted">${plural(linked.size, 'table')} linked by ${plural(links.length, 'link')}${links.some((l) => l.inferred) ? ' · dashed: how WordPress links its tables (it declares no foreign keys)' : ''} · click a table to open it</span></div>${btn('reload-tab', `${icon('RefreshCw')} Read again`)}</div>`;
+  if (!layout.boxes.length) return `<div class="dbx-over">${head}<div class="dbx-empty" style="flex:none"><b>No links between its tables</b><span>None of them declares a foreign key${prefix ? '' : ''}.</span></div></div>`;
+  const PAD = 16;
+  const svg = `<svg class="dbx-dg-lines" width="${layout.width + PAD * 2 + 60}" height="${layout.height + PAD * 2}" aria-hidden="true"><g transform="translate(${PAD} ${PAD})">${links.map((l) => `<path d="${linkPath(layout, l)}" class="${l.inferred ? 'inf' : ''}"/>`).join('')}</g></svg>`;
+  const boxes = layout.boxes
+    .map((b) => {
+      const t = list.find((x) => x.name === b.table);
+      const i = openIdx(b.table);
+      const rows = b.rows.map((c) => `<div class="dbx-dg-row${(tab.keys[b.table] || []).includes(c) ? ' key' : ''}${/^\+\d+ more$/.test(c) ? ' more' : ''}">${esc(c)}</div>`).join('');
+      return `<div class="dbx-dg-box" style="left:${b.x + PAD}px;top:${b.y + PAD}px;width:${BOX_W}px;height:${b.h}px">${i < 0 ? `<div class="dbx-dg-head">${esc(short(b.table))}</div>` : btn(`open:${n.key}#${i}`, `<span>${esc(short(b.table))}</span><small>${t && t.rows !== null ? shortCount(t.rows) : ''}</small>`, `class="dbx-dg-head" title="Open ${esc(b.table)}"`)}${rows}</div>`;
+    })
+    .join('');
+  const rest = alone.length ? `<div class="dbx-cap" style="padding:0">Not linked to others · ${alone.length}</div><div class="dbx-dg-alone">${alone.map((t) => btn(`open:${n.key}#${list.indexOf(t)}`, esc(short(t.name)), `title="${esc(t.name)}"`)).join('')}</div>` : '';
+  return `<div class="dbx-over">${head}<div class="dbx-dg" style="width:${layout.width + PAD * 2 + 60}px;height:${layout.height + PAD * 2}px">${svg}${boxes}</div>${rest}</div>`;
+}
+
+/** A table's triggers: [{ name, when, sql }]. */
+async function triggersOf(e, t) {
+  const engine = engineOf(e);
+  if (engine === 'mysql') return rowsOf(await q(e, 'SELECT TRIGGER_NAME, CONCAT(ACTION_TIMING, \' \', EVENT_MANIPULATION), ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY ACTION_ORDER', [t.db, t.name]).catch(() => [])).map((r) => ({ name: String(r[0]), when: String(r[1]), sql: String(r[2] || '') }));
+  if (engine === 'postgres') return rowsOf(await q(e, 'SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = ?::regclass AND NOT tgisinternal ORDER BY tgname', [tableRef(engine, t)]).catch(() => [])).map((r) => ({ name: String(r[0]), when: ((String(r[1]).match(/\b(BEFORE|AFTER|INSTEAD OF)\s+([A-Z ]+?)\s+ON\b/) || [])[0] || '').replace(/\s+ON$/, ''), sql: String(r[1] || '') }));
+  return rowsOf(await q(e, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? ORDER BY name", [t.name]).catch(() => [])).map((r) => ({ name: String(r[0]), when: ((String(r[1]).match(/\b(BEFORE|AFTER|INSTEAD OF)\s+(INSERT|UPDATE|DELETE)/i) || [])[0] || '').toUpperCase(), sql: String(r[1] || '') }));
+}
+
+/** A database's procedures, functions, events, triggers and views: [{ kind, name, about, sql? }] (MySQL's definitions are read when shown). */
+async function routinesOf(n, list) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  const out = [];
+  if (engine === 'mysql') {
+    for (const r of rowsOf(await q(e, 'SELECT ROUTINE_TYPE, ROUTINE_NAME, DTD_IDENTIFIER, LAST_ALTERED FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? ORDER BY ROUTINE_TYPE, ROUTINE_NAME', [n.where], 1000).catch(() => []))) out.push({ kind: String(r[0]).toLowerCase(), name: String(r[1]), about: r[2] ? `returns ${r[2]}` : `changed ${String(r[3] || '').slice(0, 16)}` });
+    for (const r of rowsOf(await q(e, 'SELECT EVENT_NAME, STATUS, INTERVAL_VALUE, INTERVAL_FIELD, EXECUTE_AT FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME', [n.where], 1000).catch(() => []))) out.push({ kind: 'event', name: String(r[0]), about: `${String(r[1]).toLowerCase()} · ${r[2] ? `every ${r[2]} ${String(r[3]).toLowerCase()}` : `at ${r[4]}`}` });
+    for (const r of rowsOf(await q(e, 'SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME', [n.where], 1000).catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `${r[2]} ${r[3]} on ${r[1]}`, sql: String(r[4] || '') });
+  } else if (engine === 'postgres') {
+    for (const r of rowsOf(await q(e, "SELECT CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = ? AND p.prokind IN ('f', 'p') ORDER BY 1, 2", [n.where || 'public'], 1000).catch(() => []))) out.push({ kind: String(r[0]), name: String(r[1]), about: `(${r[2] || ''})`, sql: String(r[3] || '') });
+    for (const r of rowsOf(await q(e, "SELECT t.tgname, c.relname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE ns.nspname = ? AND NOT t.tgisinternal ORDER BY 1", [n.where || 'public'], 1000).catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `on ${r[1]}`, sql: String(r[2] || '') });
+  } else {
+    for (const r of rowsOf(await q(e, "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `on ${r[1]}`, sql: String(r[2] || '') });
+  }
+  for (const v of list.filter((t) => t.type === 'view')) out.push({ kind: 'view', name: v.name, about: 'a view' });
+  return out;
+}
+
+/** A routine's definition, as the database writes it (MySQL's by SHOW CREATE, views by their CREATE). */
+async function routineSql(n, list, r) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  if (r.sql) return r.sql;
+  if (r.kind === 'view') {
+    const t = list.find((x) => x.name === r.name);
+    return t ? (await describe(e, t)).create : '';
+  }
+  if (engine === 'mysql') {
+    const what = { procedure: 'PROCEDURE', function: 'FUNCTION', event: 'EVENT' }[r.kind];
+    const row = rowsOf(await q(e, `SHOW CREATE ${what} ${qi('mysql', n.where)}.${qi('mysql', r.name)}`).catch((err) => [{ rows: [[r.name, '', `-- ${err.message || err}`]] }]))[0] || [];
+    // Procedures and functions: the text in column 2; events: column 3.
+    return String(row.find((x, i) => i > 0 && typeof x === 'string' && /^\s*(CREATE|--)/i.test(x)) || '');
+  }
+  return '';
+}
+
+const ROUTINE_MARK = { procedure: 'ƒ', function: 'ƒx', event: '⏱', trigger: '⚡', view: '◫' };
+
+async function drawRoutines(ws, tab) {
+  const n = nodeOf(ws, tab.node);
+  const list = await nodeTables(ws, n);
+  if (!tab.items) tab.items = await routinesOf(n, list);
+  const items = tab.items;
+  tab.open = tab.open || {};
+  const kinds = ['procedure', 'function', 'event', 'trigger', 'view'].filter((k) => items.some((r) => r.kind === k));
+  const label = { procedure: 'Stored procedures', function: 'Functions', event: 'Scheduled events', trigger: 'Triggers', view: 'Views' };
+  const groups = kinds
+    .map((k) => `<section class="dbx-sec"><div class="dbx-sec-h"><b>${label[k]}</b><span class="dbx-count">${items.filter((r) => r.kind === k).length}</span></div><ul class="dbx-links">${items
+      .map((r, i) => (r.kind !== k ? '' : `<li class="dbx-rt"><span class="dbx-rt-mark" aria-hidden="true">${ROUTINE_MARK[k]}</span><code>${esc(r.name)}</code><span class="fp-muted dbx-rt-about">${esc(r.about || '')}</span><span style="flex:1"></span>${btn(`routine-show:${i}`, tab.open[i] !== undefined ? 'Hide' : 'Definition', 'class="dbx-ghost"')}${btn(`routine-sql:${i}`, 'Open in SQL', 'class="dbx-ghost"')}</li>${tab.open[i] !== undefined ? `<li class="dbx-rt-def"><pre class="dbx-pre">${esc(tab.open[i] || '(empty: this login may not read it)')}</pre></li>` : ''}`))
+      .join('')}</ul></section>`)
+    .join('');
+  const mysql = engineOf(n.entry) === 'mysql';
+  return `<div class="dbx-over"><div class="fp-between"><div><div class="dbx-cap" style="padding:0">Routines</div><h2>${esc(n.label)}</h2><span class="fp-muted">${items.length ? plural(items.length, 'item') : 'None'} · procedures, functions${mysql ? ', events' : ''}, triggers and views</span></div>${btn('reload-tab', `${icon('RefreshCw')} Read again`)}</div>
+    ${items.some((r) => r.kind === 'procedure' || r.kind === 'function') ? '<div class="fp-notice warn">Backups FilePilot makes leave stored procedures and functions out: keep their definitions (Open in SQL, then save the text) to make them again.</div>' : ''}
+    ${groups || `<div class="dbx-empty" style="flex:none"><b>Nothing here</b><span>This database has no stored procedures, functions${mysql ? ', events' : ''}, triggers or views.</span></div>`}</div>`;
+}
+
 // ── A WordPress site copied into another database (production → staging) ──
 
 /** A database by its saved entry and name, as the tab's list shows one. */
@@ -1707,6 +1945,10 @@ FilePilotAPI.registerPanel('browser', {
             tab.desc = null;
             tab.rels = null;
             tab.into = null;
+            tab.triggers = null;
+            tab.links = null;
+            tab.items = null;
+            tab.open = {};
             tab.loads = (tab.loads || 0) + 1;
           }
           break;
@@ -2480,7 +2722,7 @@ async function drawStaging(ws, tab, production) {
   const t = tab.targetSite;
   const note = !tab.target ? '' : !t ? '' : t.prefix && t.prefix !== site.prefix ? `<div class="fp-notice warn">Its WordPress tables start with ${esc(t.prefix)}, these with ${esc(site.prefix)}: set $table_prefix = '${esc(site.prefix)}' in the staging site's wp-config.php first.</div>` : t.prefix ? `<span class="fp-hint">It has a WordPress at ${esc(t.home || '?')}: its ${esc(site.prefix)} tables are replaced by these, and its address is kept.</span>` : '<span class="fp-hint">No WordPress there yet: give the address the staging site will have.</span>';
   const r = tab.result;
-  return `<div class="dbx-over"><div><div class="dbx-cap" style="padding:0">Copy to staging</div><h2>${esc(src.label)}</h2><span class="fp-muted">${esc(site.home || '')} · tables starting with ${esc(site.prefix)}${production ? ' · production' : ''}</span></div>
+  return `<div class="dbx-over"><div><div class="dbx-cap" style="padding:0">Copy to staging</div><h2>${esc(src.label)}</h2><span class="fp-muted">${esc([site.home, `tables starting with ${site.prefix}`, production ? 'production' : ''].filter(Boolean).join(' · '))}</span></div>
     <div class="fp-card"><div class="fp-card-title">${icon('Layers')} Into</div>${pick}
       <div class="fp-field"><label for="tohome">The staging site's address</label><input id="tohome" name="tohome" value="${esc(tab.toHome || '')}" placeholder="https://staging.${esc(String(site.home || 'example.com').replace(/^https?:\/\//, ''))}"></div>${note}
       <label class="fp-check"><input type="checkbox" name="hide" ${tab.hide !== false ? 'checked' : ''}> Ask search engines not to index the staging site</label>
@@ -3016,6 +3258,30 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
     }
     case 'activity':
       return true;
+
+    // ── Routines
+    case 'routine-show':
+    case 'routine-sql': {
+      if (!tab || tab.kind !== 'routines') return true;
+      const n = nodeOf(ws, tab.node);
+      const r = (tab.items || [])[Number(arg)];
+      if (!r) return true;
+      tab.open = tab.open || {};
+      if (verb === 'routine-show' && tab.open[arg] !== undefined) {
+        delete tab.open[arg];
+        return true;
+      }
+      const sql = await routineSql(n, await nodeTables(ws, n), r);
+      if (verb === 'routine-sql') newQueryTab(ws, n.key, sql || `-- ${r.name}: this login may not read its definition`);
+      else tab.open[arg] = sql;
+      return true;
+    }
+    case 'trigger-sql': {
+      if (!tab || tab.kind !== 'table' || !tab.triggers) return true;
+      const t = tab.triggers[Number(arg)];
+      if (t) newQueryTab(ws, tab.node, t.sql);
+      return true;
+    }
 
     // ── Copy to staging
     case 'staging-pick': {
@@ -3662,4 +3928,4 @@ FilePilotAPI.registerStep('export', async (params, ctx) => {
 });
 
 if (typeof module !== 'undefined')
-  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, guardProduction, addressPairs, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };
+  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, guardProduction, addressPairs, layoutDiagram, linkPath, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };

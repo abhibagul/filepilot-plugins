@@ -1063,3 +1063,79 @@ test('on a production server every change asks first, and says it is production'
   assert.match(out, /<button data-action="view:structure">Structure<\/button>/);
   assert.match(out, /<button data-action="adduser" disabled>Add<\/button>/);
 });
+
+test('the diagram: tables pointed to on the left, the tables pointing to them to the right, no box over another', () => {
+  const links = H.wpLinks('wp_').filter((l) => ['wp_posts', 'wp_users', 'wp_postmeta', 'wp_comments', 'wp_commentmeta'].includes(l.table) && ['wp_posts', 'wp_users', 'wp_comments'].includes(l.to));
+  const L = H.layoutDiagram(links, { wp_posts: ['ID'], wp_users: ['ID'], wp_comments: ['comment_ID'], wp_postmeta: ['meta_id'], wp_commentmeta: ['meta_id'] });
+  const col = Object.fromEntries(L.boxes.map((b) => [b.table, b.x]));
+  assert.ok(col.wp_users < col.wp_posts, 'users left of posts (posts point to users)');
+  assert.ok(col.wp_posts < col.wp_postmeta && col.wp_posts < col.wp_comments);
+  assert.ok(col.wp_comments < col.wp_commentmeta);
+  for (const a of L.boxes) for (const b of L.boxes) if (a !== b && a.x === b.x) assert.ok(a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.table} and ${b.table} overlap`);
+  // A box's rows: its key, then the columns that link.
+  assert.deepEqual(plain(L.boxes.find((b) => b.table === 'wp_comments').rows), ['comment_ID', 'comment_parent', 'comment_post_ID', 'user_id']);
+  // A comment's reply: a loop on its own box; others run from one box to another.
+  assert.match(H.linkPath(L, links.find((l) => l.column === 'comment_parent')), /^M (\d+) .* \1 \d+$/);
+  assert.ok(H.linkPath(L, links.find((l) => l.column === 'post_author')).startsWith('M '));
+});
+
+test('against a real SQLite engine: the diagram, a table’s triggers, routines and views', async () => {
+  const S = await realSqlite();
+  S.db.exec(`CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES people(id), title TEXT, edited TEXT);
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+    CREATE VIEW recent AS SELECT * FROM posts ORDER BY id DESC;
+    CREATE TRIGGER posts_edited AFTER UPDATE ON posts BEGIN UPDATE posts SET edited = 'yes' WHERE id = NEW.id; END;`);
+  const P = await loadPlugin({ dir, files: { '/data/app.sqlite': 'SQLite format 3' }, database: { query: S.query } });
+  await P.runCommand('open-sqlite', [{ path: '/data/app.sqlite' }]);
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  let html = await P.renderPanel('browser', place);
+  html = await act('tool:diagram');
+  assert.match(html, /2 tables linked by 1 link/);
+  assert.equal((html.match(/class="dbx-dg-box"/g) || []).length, 2);
+  assert.match(html, /<button data-action="open:[^"]+" class="dbx-dg-head" title="Open people">/);
+  assert.match(html, /Not linked to others · 2<\/div>[\s\S]*>notes<\/button>[\s\S]*>recent<\/button>/);
+  assert.equal((html.match(/<path d="M [^"]+" class=""\/>/g) || []).length, 1, 'one line, solid: a declared foreign key');
+  // A table's triggers in its structure, their SQL a click away.
+  const open = (name) => act(html.match(new RegExp(`data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* ${name}"`))[1]);
+  await open('posts');
+  html = await act('view:structure');
+  assert.match(html, /<b>Triggers<\/b><span class="dbx-count">1<\/span>[\s\S]*<b class="fp-mono">posts_edited<\/b><\/td><td>AFTER UPDATE<\/td>/);
+  html = await act('trigger-sql:0');
+  assert.match(html, /CREATE TRIGGER posts_edited AFTER UPDATE ON posts/);
+  // Routines: the trigger and the view, with their definitions.
+  html = await act('tool:routines');
+  assert.match(html, /<b>Triggers<\/b><span class="dbx-count">1<\/span>/);
+  assert.match(html, /<b>Views<\/b><span class="dbx-count">1<\/span>/);
+  html = await act('routine-show:1');
+  assert.match(html, /CREATE VIEW recent AS SELECT \* FROM posts/);
+  html = await act('routine-show:1');
+  assert.ok(!/CREATE VIEW recent/.test(html), 'hidden again');
+});
+
+test('against a real PostgreSQL: functions, procedures and triggers in Routines', { skip: !PGlite && 'PGlite not available' }, async () => {
+  const S = await realPostgres();
+  await S.db.exec(`CREATE TABLE orders (id serial PRIMARY KEY, total numeric, changed timestamptz);
+    CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.changed := now(); RETURN NEW; END $$;
+    CREATE PROCEDURE archive(days int) LANGUAGE sql AS $$ DELETE FROM orders WHERE changed < now() - make_interval(days => days) $$;
+    CREATE TRIGGER orders_touch BEFORE UPDATE ON orders FOR EACH ROW EXECUTE FUNCTION touch();`);
+  const P = await loadPlugin({ dir, connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }], database: { query: S.query } });
+  await P.panelAction('databases', 'add-save', { label: 'pg', engine: 'postgres', via: 'p1', host: '', user: 'postgres', password: 'pw', database: 'postgres', tls: 'prefer' }, {});
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  await P.renderPanel('browser', place);
+  let html = await act('tool:routines');
+  assert.match(html, /<b>Stored procedures<\/b><span class="dbx-count">1<\/span>[\s\S]*<code>archive<\/code><span class="fp-muted dbx-rt-about">\(IN days integer\)<\/span>/);
+  assert.match(html, /<b>Functions<\/b><span class="dbx-count">1<\/span>[\s\S]*<code>touch<\/code>/);
+  assert.match(html, /<code>orders_touch<\/code><span class="fp-muted dbx-rt-about">on orders<\/span>/);
+  assert.match(html, /leave stored procedures and functions out/);
+  const i = [...html.matchAll(/data-action="routine-show:(\d+)"/g)].map((m) => m[1]);
+  html = await act(`routine-show:${i[1]}`);
+  assert.match(html, /CREATE OR REPLACE FUNCTION public\.touch\(\)/);
+  // The table's trigger in its structure.
+  const page = await P.renderPanel('browser', place);
+  html = await act(page.match(/data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* orders"/)[1]);
+  html = await act('view:structure');
+  assert.match(html, /<b class="fp-mono">orders_touch<\/b><\/td><td>BEFORE UPDATE<\/td>/);
+});
