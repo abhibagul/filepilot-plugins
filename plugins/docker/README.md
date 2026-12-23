@@ -46,4 +46,5 @@ On a server marked **production**, starting, stopping and restarting are confirm
 - Docker's own volume folders (`/var/lib/docker/volumes`) usually need root to read.
 - Needs FilePilot 0.9.0 or later.
 
-Docker is a trademark of Docker, Inc. This plugin is not made or endorsed by Docker, Inc.
+Docker and the Docker logo are trademarks or registered trademarks of Docker, Inc. in the United States
+and/or other countries. This plugin is not made or endorsed by Docker, Inc.

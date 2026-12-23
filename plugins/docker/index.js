@@ -157,18 +157,23 @@ const useSudo = new Map();
 
 const serverKey = (ctx) => (ctx && ctx.connection && (ctx.connection.id || ctx.connection.name)) || (ctx && ctx.server) || 'server';
 
+/**
+ * Run docker on the server: `args` after "docker", or a function given the docker command (with sudo -n
+ * when needed) that writes the whole command line, for several docker commands in one SSH call.
+ */
 async function docker(ctx, args) {
   const key = serverKey(ctx);
   const mode = (await FilePilotAPI.getSetting('sudo')) || 'auto';
   const sudo = mode === 'always' || (mode === 'auto' && useSudo.get(key) === true);
+  const line = (d) => (typeof args === 'function' ? args(d) : `${d} ${args}`);
   try {
-    return await ctx.ssh(`${sudo ? 'sudo -n ' : ''}docker ${args}`);
+    return await ctx.ssh(line(sudo ? 'sudo -n docker' : 'docker'));
   } catch (err) {
     const why = explain(err);
     if (mode === 'auto' && !sudo && why.kind === 'denied') {
       // Try once with sudo (no password): it may be allowed for docker.
       try {
-        const out = await ctx.ssh(`sudo -n docker ${args}`);
+        const out = await ctx.ssh(line('sudo -n docker'));
         useSudo.set(key, true);
         return out;
       } catch {
@@ -244,14 +249,32 @@ function containerRow(c, s, prod, filter = '') {
     <div class="fp-item-sub fp-truncate">${esc(c.image)} · ${esc(c.status)}${ports.length ? ' · ' + esc(ports.join(', ')) : ''}${s ? ` · CPU ${esc(s.cpu)} · ${esc(s.mem)}` : ''}</div></div>${containerActions(c, prod)}</li>`;
 }
 
+/** Between the containers and the Compose projects in one SSH call's output. */
+const SPLIT = '__FILEPILOT_COMPOSE__';
+
+/** A server's containers and Compose projects, read a few seconds ago: clicks that change nothing ask no more. */
+const kept = new Map();
+const KEEP_MS = 4000;
+const forget = (ctx) => kept.delete(serverKey(ctx));
+
 /** A server's state as the side panel and the tab show it: null when Docker is not usable (with why). */
 async function overview(ctx) {
+  const k = serverKey(ctx);
+  const have = kept.get(k);
+  if (have && Date.now() - have.at < KEEP_MS) return have.value;
+  let value;
   try {
-    const [list, proj] = [await containers(ctx), await projects(ctx).catch(() => null)];
-    return { list, projects: proj, problem: null };
+    // One SSH call: the containers, then the Compose projects (none when Compose is not there).
+    const out = String(await docker(ctx, (d) => `${d} ps -a --no-trunc --format '{{json .}}' && echo ${SPLIT} && { ${d} compose ls -a --format json 2>&1 || true; }`));
+    const at = out.indexOf(SPLIT);
+    const tail = at < 0 ? '' : out.slice(at + SPLIT.length);
+    const list = jsonLines(at < 0 ? out : out.slice(0, at)).map(toContainer);
+    value = { list, projects: explain(tail).kind === 'nocompose' || !/[[{]/.test(tail) ? (explain(tail).kind === 'nocompose' ? null : []) : toProjects(jsonValue(tail)), problem: null };
   } catch (err) {
-    return { list: [], projects: null, problem: explain(err) };
+    value = { list: [], projects: null, problem: explain(err) };
   }
+  if (!value.problem) kept.set(k, { at: Date.now(), value });
+  return value;
 }
 
 // ── Side panel ────────────────────────────────────────────────────────────
@@ -290,6 +313,7 @@ FilePilotAPI.registerPanel('containers', {
     if (!ctx || !ctx.connection) return true;
     const st = sideOf(ctx);
     st.note = null;
+    if (!['show-stopped', 'usage', 'open-tab'].includes(action)) forget(ctx);
     if (action === 'show-stopped') st.showStopped = values.showStopped === true;
     else if (action === 'refresh') st.usage = null;
     else if (action === 'usage') st.usage = await stats(ctx).catch((e) => ((st.note = { kind: 'error', text: explain(e).text }), null));
@@ -450,7 +474,9 @@ async function renderContainer(ctx, t, name, prod) {
       const m = l.match(/^(\d{4}-\d\d-\d\dT[\d:.]+Z?)\s(.*)$/);
       const body = esc(m ? m[2] : l);
       const shown = find ? body.replace(new RegExp(esc(find).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (x) => `<mark>${x}</mark>`) : body;
-      return m ? `<span class="ts">${esc(m[1].replace('T', ' ').slice(0, 19))}</span> ${shown}` : shown;
+      // A line that starts with its own date and time (MariaDB, nginx's error log…) is not given Docker's too.
+      const own = m && /^\[?\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d/.test(m[2]);
+      return m && !own ? `<span class="ts">${esc(m[1].replace('T', ' ').slice(0, 19))}</span> ${shown}` : shown;
     })
     .join('\n');
   const insp = t.showInspect ? jsonValue(await docker(ctx, `inspect ${sh(c.name)}`).catch(() => '')) : null;
@@ -484,6 +510,7 @@ FilePilotAPI.registerPanel('docker', {
     if (!ctx || !ctx.connection) return true;
     const t = tabOf(ctx);
     t.note = null;
+    if (!/^(section:|find$|tail$|inspect$|usage$|folder:|vol-open:|p-logs:)/.test(action)) forget(ctx);
     if (typeof values.pullRef === 'string') t.pullRef = values.pullRef.trim();
     if (typeof values.find === 'string') t.find = values.find;
     try {

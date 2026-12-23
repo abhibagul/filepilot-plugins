@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { loadPlugin } from '../harness.mjs';
 
-const dir = new URL('../../drafts/docker/', import.meta.url);
+const dir = new URL('../../plugins/docker/', import.meta.url);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 async function helpers() {
@@ -33,6 +33,8 @@ function server(commands, { denied = false, sudoOk = true } = {}) {
     const c = cmd.replace(/^sudo -n /, '');
     if (denied && !sudo) throw new Error('Command failed: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock');
     if (sudo && !sudoOk) throw new Error('Command failed: sudo: a password is required');
+    // The containers and the Compose projects in one call, as the panel asks.
+    if (c.includes('__FILEPILOT_COMPOSE__')) return PS.map((p) => JSON.stringify(p)).join('\n') + '\n__FILEPILOT_COMPOSE__\n' + JSON.stringify(PROJECTS) + '\n';
     if (c.startsWith('docker ps -a --no-trunc')) return PS.map((p) => JSON.stringify(p)).join('\n') + '\n';
     if (c === 'docker compose ls -a --format json') return JSON.stringify(PROJECTS);
     if (c.startsWith('docker stats')) return JSON.stringify({ Name: 'shop-web-1', CPUPerc: '0.50%', MemUsage: '12MiB / 1GiB', MemPerc: '1.2%' }) + '\n';
