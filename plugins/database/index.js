@@ -822,7 +822,7 @@ const STYLE = `<style>
 .dbx-chip button { width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--fp-text-2); }
 .dbx-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 .dbx-scroll { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
-.dbx-sql { flex: none; height: 210px; resize: vertical; border: 0; border-bottom: 1px solid var(--fp-border); border-radius: 0; padding: 12px 14px; background: var(--fp-bg); color: var(--fp-text);
+.dbx-sql { flex: none; height: 210px; border: 0; border-bottom: 1px solid var(--fp-border); border-radius: 0; padding: 12px 14px; background: var(--fp-bg); color: var(--fp-text);
   font: 13px/1.7 'Fira Code', ui-monospace, monospace; font-variant-ligatures: none; outline: none; }
 .dbx-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--fp-text-2); text-align: center; }
 .dbx-empty b { font-size: 15px; color: var(--fp-text); }
@@ -867,7 +867,7 @@ details.dbx-menu > div button:hover { background: var(--fp-hover); }
 details.dbx-menu.dbx-up > div { top: auto; bottom: 32px; left: 0; right: auto; }
 .dbx-split { flex: 1; min-height: 0; display: flex; }
 .dbx-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.dbx-pane + .dbx-pane { border-left: 1px solid var(--fp-border); }
+.dbx-split > .dbx-pane:last-child { border-left: 1px solid var(--fp-border); }
 .dbx-resbar { padding: 4px 12px; }
 .dbx-snip { display: flex; align-items: center; }
 .dbx-snip > button:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -886,8 +886,10 @@ details.dbx-menu.dbx-up > div { top: auto; bottom: 32px; left: 0; right: auto; }
 /* Pages that scroll keep each part whole: never squeezed into a box of its own. */
 .dbx-scroll > *, .dbx-over > * { flex-shrink: 0; }
 /* Structure: columns and indexes on the left, the table at a glance on the right. */
-.dbx-struct { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
-@container dbxmain (max-width: 1000px) { .dbx-struct { grid-template-columns: minmax(0, 1fr); } }
+.dbx-struct { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; gap: 16px; align-items: flex-start; }
+.dbx-struct > .dbx-col { flex: 1; }
+.dbx-struct > .dbx-col-side { flex: 0 0 320px; }
+@container dbxmain (max-width: 1000px) { .dbx-struct { flex-direction: column; align-items: stretch; } .dbx-struct > .dbx-col-side { width: auto !important; flex: none !important; } .dbx-struct > .fp-resize { display: none; } }
 .dbx-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .dbx-sec { border: 1px solid var(--fp-border); border-radius: 12px; background: var(--fp-card); min-width: 0; overflow: hidden; }
 .dbx-sec-h { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--fp-border); }
@@ -1030,7 +1032,7 @@ async function renderBrowser(ctx) {
         .join('')}<span class="fp-muted" style="font-size:11px;padding:4px 6px">Found in the sites’ settings files. Each has its own login.</span>`;
     } else found = `<div class="dbx-cap">Also on this server</div><span class="fp-muted" style="font-size:11.5px;padding:2px 6px">No other sites’ databases found.</span>`;
   }
-  const side = `<div class="dbx-side">
+  const side = `<div class="dbx-side" data-resize="tables" data-resize-min="200" data-resize-max="560" data-resize-label="Width of the table list">
     <div class="dbx-head"><span class="dbx-badge" aria-hidden="true">${esc(initials(serverLabel))}</span><span class="dbx-head-text"><b>${esc(serverLabel)}</b><span>${esc(info ? `${info.server}${info.tunnel ? ' · through SSH' : ''}` : 'Not connected')}</span></span>${production ? '<span class="fp-badge warn">prod</span>' : ''}${btn('refresh-all', icon('RefreshCw'), 'class="dbx-ghost" title="Read again" aria-label="Read again"')}</div>
     <div class="dbx-find"><input type="search" placeholder="Find a table" data-filter="tables" aria-label="Find a table">${btn('quick', icon('Search'), 'class="dbx-ib" data-shortcut="ctrl+p" aria-label="Open a table (Ctrl+P)" data-tip="Open a table · Ctrl+P"')}${btn('new-query', '+ SQL', 'title="New SQL tab"')}</div>
     <div class="dbx-tree">${pins ? '' : `<div class="dbx-cap" style="display:flex;align-items:center">Databases<span style="flex:1"></span>${btn('tool:add', '+', 'class="dbx-ghost" style="width:auto;height:22px;padding:0 8px" title="Add a database" aria-label="Add a database"')}</div>`}${tree || '<span class="fp-muted" style="padding:4px 6px">None yet.</span>'}${found}</div>
@@ -1070,7 +1072,7 @@ async function renderBrowser(ctx) {
       const other = ws.tabs.find((t) => t.id === tab.beside && t.kind === 'table');
       if (other) {
         const b = await drawTableTab(ws, other, production, 'beside');
-        main = `<div class="dbx-split"><div class="dbx-pane">${main}</div><div class="dbx-pane">${b.main}</div></div>`;
+        main = `<div class="dbx-split"><div class="dbx-pane" data-resize="beside" data-resize-min="240" data-resize-label="Width of the first table">${main}</div><div class="dbx-pane">${b.main}</div></div>`;
         grids = { ...grids, ...b.grids };
       } else tab.beside = null;
     }
@@ -1313,7 +1315,7 @@ async function drawStructure(ws, tab, n, d, production, isTable) {
   const actions = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Actions</b></div><div class="dbx-stackbtn">${btn('tool:backup-table', `${icon('Archive')} Back up this table`)}${d.create ? btn('create-to-sql', `${icon('Code2')} Definition in an SQL tab`) : ''}${btn('tool:backups', `${icon('History')} Backups FilePilot made`)}</div></section>`;
 
   return `<div class="dbx-struct"><div class="dbx-col">${columns}${indexes}${definition}</div>
-    <div class="dbx-col">${summary}${related}${actions}${isTable && !e.readOnly ? dangerZone(t.name, production, ws.autoBackup !== false) : ''}</div></div>`;
+    <div class="dbx-col dbx-col-side" data-resize="structure-side" data-resize-edge="left" data-resize-min="260" data-resize-max="640" data-resize-label="Width of the column beside">${summary}${related}${actions}${isTable && !e.readOnly ? dangerZone(t.name, production, ws.autoBackup !== false) : ''}</div></div>`;
 }
 
 
@@ -1346,7 +1348,7 @@ async function drawQueryTab(ws, tab, production) {
     : `<label class="fp-check" title="Changes wait for Commit or Roll back"><input type="checkbox" name="tx" data-action="tx" ${tab.tx ? 'checked' : ''}> Transaction</label>`;
   return {
     main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary" title="Run all (Ctrl+Enter)"')}${btn('run-sel', 'Run selection', 'title="Run what is selected"')}${btn('explain', 'Explain', 'title="How the database will find the rows"')}${btn('format', 'Format', 'class="dbx-ghost" title="Lay the SQL out"')}${pick}${recent}${kept}<span style="flex:1"></span>${tx}${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}</div>
-      <fp-code class="dbx-sql" name="sql" data-language="sql" data-submit="run" aria-label="SQL">${esc(tab.sql)}</fp-code>${pending}${segs || results.length ? `<div class="dbx-bar dbx-resbar">${segs}<span style="flex:1"></span>${results.length ? btn('export-result', 'Export CSV') : ''}</div>` : ''}${out}`,
+      <fp-code class="dbx-sql" name="sql" data-language="sql" data-submit="run" aria-label="SQL" data-resize="sql" data-resize-edge="bottom" data-resize-min="80" data-resize-max="900" data-resize-label="Height of the SQL editor">${esc(tab.sql)}</fp-code>${pending}${segs || results.length ? `<div class="dbx-bar dbx-resbar">${segs}<span style="flex:1"></span>${results.length ? btn('export-result', 'Export CSV') : ''}</div>` : ''}${out}`,
     grids,
     code: { sql: { language: 'sql', completions: words } },
   };

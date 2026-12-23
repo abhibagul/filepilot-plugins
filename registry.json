@@ -48,7 +48,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/database-v1.1.0/com.filepilot.database-1.1.0.zip",
-      "sha256": "703801683f72ab6a6c116683c5a9f11ee385193c27f1d25ea31dc45e4fa343c6",
+      "sha256": "4ccd260a5b89716ea4a14190f0026de663e0196c0fba55b5fe6e4a48e9fa5f53",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [
@@ -71,12 +71,12 @@
     {
       "id": "com.filepilot.git",
       "name": "Git - FilePilot",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; uncommitted changes (also hand edits on a server) and branches; pull and switch, always asked first; workflow blocks to pull, check, commit, tag and pass the commit to later steps.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/git-v1.1.0/com.filepilot.git-1.1.0.zip",
-      "sha256": "806cadde94fb31464e80d792fa5ffb45d563235ee40fb1d399b9976e4eaa3424",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/git-v1.2.0/com.filepilot.git-1.2.0.zip",
+      "sha256": "5054f37717bf6464181fa671e8d2a23d8d031bfe9db4efe08ec67fcb60c83b36",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [

@@ -353,8 +353,11 @@ function viewOf(ctx) {
 }
 
 const HISTORY_STYLE = `<style>
-  .git-cols { display: grid; grid-template-columns: minmax(260px, 2fr) 3fr; gap: 12px; align-items: start; }
-  @container fp (max-width: 720px) { .git-cols { grid-template-columns: 1fr; } }
+  /* The commits beside a commit's files; the list's width is dragged (data-resize). */
+  .git-cols { display: flex; gap: 12px; align-items: flex-start; }
+  .git-cols > .git-commits { flex: 0 0 40%; min-width: 260px; }
+  .git-cols > .git-detail { flex: 1; min-width: 0; }
+  @container fp (max-width: 720px) { .git-cols { flex-direction: column; align-items: stretch; } .git-cols > .git-commits { width: auto !important; flex: none !important; min-width: 0; } .git-cols > .fp-resize { display: none; } }
   .git-list { max-height: calc(100vh - 250px); overflow: auto; }
   .git-list li.on { background: var(--fp-hover); box-shadow: inset 3px 0 0 var(--fp-brand); }
   .git-msg { white-space: pre-wrap; margin: 0; font-size: 12px; line-height: 1.5; }
@@ -408,12 +411,12 @@ async function commitsView(ctx, v, w) {
     }
   }
   return `<div class="git-cols">
-      <div class="fp-stack">
+      <div class="fp-stack git-commits" data-resize="commits" data-resize-min="260" data-resize-label="Width of the commit list">
         <div class="fp-row"><input name="query" placeholder="Search messages" value="${esc(v.query)}" style="flex:1;min-width:0"><input name="author" placeholder="Author" value="${esc(v.author)}" style="width:110px"><button class="small" data-action="search">${icon('Search')}</button></div>
         ${list.length ? `<ul class="fp-list git-list">${rows}</ul>` : '<div class="fp-hint">No commits match.</div>'}
         ${list.length >= v.limit ? `<button class="small" data-action="more">Show ${PAGE} more</button>` : ''}
       </div>
-      <div class="fp-stack">${detail}</div>
+      <div class="fp-stack git-detail">${detail}</div>
     </div>`;
 }
 

@@ -1,7 +1,7 @@
 {
   "id": "com.filepilot.git",
   "name": "Git - FilePilot",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "The history of your Git folders, on this computer and on SFTP servers: a bar with the branch, what is not pushed or pulled yet and the last commit; every commit with the files it changed and a side-by-side compare; uncommitted changes (also hand edits on a server) and branches; pull and switch, always asked first; workflow blocks to pull, check, commit, tag and pass the commit to later steps.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",

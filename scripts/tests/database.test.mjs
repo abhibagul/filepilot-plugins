@@ -217,6 +217,7 @@ test('SQL tabs: results in a grid, messages, production asks twice', async () =>
   assert.match(shot.label, /^before SELECT 1 AS one; UPDATE t SET a = 1/);
   assert.deepEqual(plain(P.record.db.snapshotTables), [['t']], 'only the table it changes');
   assert.match(html, /data-submit="run"/);
+  assert.match(html, /<fp-code [^>]*data-resize="sql" data-resize-edge="bottom"/);
   assert.match(html, /<fp-grid data-grid="result">/);
   assert.deepEqual(plain(P.record.grids.result.rows), [[1]]);
   const msgs = (await P.panelAction('browser', 'result:1', {}, place)).html;
@@ -684,6 +685,9 @@ test('structure: every column and index whole, links both ways, the table at a g
   await openTable('wp_posts');
   let html = await act('view:structure');
   assert.match(html, /class="dbx-struct"/);
+  // Parts people drag to size (FilePilot draws the handles).
+  assert.match(html, /class="dbx-side" data-resize="tables" data-resize-min="200" data-resize-max="560"/);
+  assert.match(html, /class="dbx-col dbx-col-side" data-resize="structure-side" data-resize-edge="left"/);
   assert.match(html, /<b>Columns<\/b><span class="dbx-count">5<\/span>/);
   for (const c of ['ID', 'post_author', 'post_title', 'post_status', 'note']) assert.match(html, new RegExp(`<b>${c}</b>`), c);
   assert.match(html, /<b>ID<\/b><span class="fp-badge ok"[^>]*>key<\/span><span class="fp-badge info"[^>]*>auto<\/span>/);

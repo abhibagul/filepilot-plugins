@@ -90,6 +90,9 @@ test('the History tab: commits, a commit’s files with counts, compare before a
   assert.match(html, new RegExp(`<h2 style="margin:0">${repo.split('/').pop()}</h2>`));
   assert.match(html, /aria-selected="true" data-action="tab:commits">Commits/);
   for (const m of ['Rename app.js', 'Change the greeting', 'First version']) assert.match(html, new RegExp(m));
+  // The commit list beside a commit's files: its width is dragged (FilePilot draws the handle).
+  assert.match(html, /class="fp-stack git-commits" data-resize="commits" data-resize-min="260"/);
+  assert.match(html, /class="fp-stack git-detail"/);
   // The newest is shown: a rename and a deletion.
   assert.match(html, /src\/main\.js/);
   assert.match(html, /from src\/app\.js/);
