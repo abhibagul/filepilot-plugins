@@ -556,3 +556,123 @@ test('backups FilePilot made, per database; compare and copy two databases of on
   assert.ok(P.record.db.closed.includes(copy.from) && P.record.db.closed.includes(copy.to));
   assert.ok(P.record.db.snapshots[`staging (${id})`][0].label.startsWith('before copying shop'), 'staging backed up first');
 });
+
+/**
+ * A real SQLite engine (Node's own) answering the plugin as FilePilot does:
+ * each ? outside strings, names and comments becomes a literal, then every
+ * statement runs in turn on one connection.
+ */
+async function realSqlite() {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const literal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? '1' : '0') : `'${String(v).replace(/'/g, "''")}'`);
+  const fill = (sql, params) => {
+    if (!params) return sql;
+    let i = 0;
+    return sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\?/g, (m) => (m === '?' ? literal(params[i++]) : m));
+  };
+  const split = (sql) => sql.split(/;(?=(?:[^'"]|'(?:[^']|'')*'|"(?:[^"]|"")*")*$)/).map((s) => s.trim()).filter(Boolean);
+  const query = (sql, params) =>
+    split(fill(sql, params)).map((s) => {
+      const st = db.prepare(s);
+      const cols = st.columns();
+      if (cols.length) {
+        st.setReturnArrays(true);
+        return { columns: cols.map((c) => ({ name: c.name, type: c.declaredType || '' })), rows: st.all() };
+      }
+      const r = st.run();
+      return { columns: [], rows: [], rowsAffected: Number(r.changes), lastInsertId: Number(r.lastInsertRowid) || null };
+    });
+  const all = (sql) => db.prepare(sql).all().map((r) => ({ ...r }));
+  return { db, query, all };
+}
+
+test('against a real SQLite engine: saving, undo, links, SQL checks, structure, new tables, CSV', async () => {
+  const S = await realSqlite();
+  S.db.exec(`CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, kind TEXT CHECK (kind IN ('a','b')));
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES people(id), title TEXT);
+    INSERT INTO people VALUES (1, 'Ana', 'ana@x.test', 'a'), (2, 'Ben', NULL, 'b'), (3, 'Cy', 'cy''s@x.test', 'a');
+    INSERT INTO posts VALUES (10, 1, 'Hello'), (11, 2, 'It''s; tricky -- not a comment ?');`);
+  const P = await loadPlugin({ dir, files: { '/data/app.sqlite': 'SQLite format 3' }, database: { query: S.query, table: { name: 'more.csv', columns: ['ID', 'Name', 'E-mail'], rows: [['3', 'Cy again', ''], ['4', 'Dee', 'dee@x.test'], ['5', 'Eve', '']] } } });
+  await P.runCommand('open-sqlite', [{ path: '/data/app.sqlite' }]);
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  let html = await P.renderPanel('browser', place);
+  const open = (name) => act(html.match(new RegExp(`data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* ${name}"`))[1]);
+
+  // The grid: save an edit, an added row and a deletion together; then undo each.
+  await open('people');
+  const cols = P.record.grids.rows.columns.map((c) => c.name);
+  const at = (c) => String(cols.indexOf(c));
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 1, values: { [at('email')]: "ben's@x.test" } }], inserts: [{ values: { [at('name')]: 'Zed' } }], deletes: [2] }) });
+  assert.match(html, /Saved 3 changes/);
+  assert.deepEqual(S.all('SELECT id, name, email FROM people ORDER BY id'), [{ id: 1, name: 'Ana', email: 'ana@x.test' }, { id: 2, name: 'Ben', email: "ben's@x.test" }, { id: 4, name: 'Zed', email: null }]);
+  await act('tool:changes');
+  for (let i = 0; i < 3; i++) await act(`undo:${i}`);
+  assert.deepEqual(S.all('SELECT id, name, email, kind FROM people ORDER BY id'), [
+    { id: 1, name: 'Ana', email: 'ana@x.test', kind: 'a' },
+    { id: 2, name: 'Ben', email: null, kind: 'b' },
+    { id: 3, name: 'Cy', email: "cy's@x.test", kind: 'a' },
+  ], 'all three undone, the deleted row whole again');
+
+  // A declared foreign key: the authors as a list, ↗ to the person.
+  html = await open('posts');
+  const author = P.record.grids.rows.columns.find((c) => c.name === 'author');
+  assert.equal(author.ref, 'people');
+  assert.deepEqual(plain(author.options), [{ value: '1', label: 'Ana' }, { value: '2', label: 'Ben' }, { value: '3', label: 'Cy' }]);
+  html = await act('grid-ref', { grid: 'rows', column: '1', name: 'author', value: '2' });
+  assert.deepEqual(plain(P.record.grids.rows.rows), [[2, 'Ben', null, 'b']]);
+
+  // SQL: every row asks first; a few rows run at once; Explain; a transaction rolled back.
+  html = await act('new-query');
+  html = await act('run', { sql: "UPDATE people SET kind = 'b'" });
+  assert.match(html, /every row/);
+  assert.equal(S.all("SELECT COUNT(*) n FROM people WHERE kind = 'b'")[0].n, 1, 'not run yet');
+  html = await act('run-anyway', { sql: "UPDATE people SET kind = 'b'" });
+  assert.equal(S.all("SELECT COUNT(*) n FROM people WHERE kind = 'b'")[0].n, 3);
+  html = await act('run', { sql: "UPDATE people SET kind = 'a' WHERE id < 3" });
+  assert.equal(S.all("SELECT COUNT(*) n FROM people WHERE kind = 'a'")[0].n, 2, 'two rows: run at once');
+  html = await act('explain', { sql: 'SELECT * FROM posts WHERE author = 1', sql_selection: '' });
+  assert.match(html, /<fp-grid data-grid="result">/);
+  assert.ok(P.record.grids.result.rows.some((r) => /SCAN|SEARCH/.test(r.join(' '))), 'a query plan');
+  await act('tx');
+  html = await act('run', { sql: "UPDATE people SET name = 'Temp' WHERE id = 1" });
+  assert.match(html, /In a transaction/);
+  assert.equal(S.all('SELECT name FROM people WHERE id = 1')[0].name, 'Temp', 'seen inside the transaction');
+  html = await act('rollback');
+  assert.equal(S.all('SELECT name FROM people WHERE id = 1')[0].name, 'Ana', 'rolled back');
+  // Run selection: only what is selected.
+  html = await act('run-sel', { sql: 'SELECT 1 AS a;\nSELECT 2 AS b;', sql_selection: 'SELECT 2 AS b' });
+  assert.deepEqual(plain(P.record.grids.result.rows), [[2]]);
+
+  // Structure: add a column, rename it, an index, remove both.
+  html = await open('people');
+  await act('view:structure');
+  await act('col-add');
+  html = await act('col-save', { cname: 'age', ctype: 'INTEGER', cdef: '0', cnull: false });
+  assert.match(html, /Added the column age/);
+  assert.equal(S.all("SELECT dflt_value FROM pragma_table_info('people') WHERE name = 'age'")[0].dflt_value, '0');
+  html = await act(`col-edit:${S.all("SELECT cid FROM pragma_table_info('people') WHERE name = 'age'")[0].cid}`);
+  html = await act('col-save', { cname: 'years', ctype: 'INTEGER', cdef: '0', cnull: false });
+  assert.deepEqual(S.all("SELECT name FROM pragma_table_info('people')").map((r) => r.name), ['id', 'name', 'email', 'kind', 'years']);
+  html = await act('index-add', { ixcols: 'email', ixunique: true });
+  assert.deepEqual(S.all("SELECT name, \"unique\" u FROM pragma_index_list('people')"), [{ name: 'uq_people_email', u: 1 }]);
+  html = await act('index-drop:uq_people_email');
+  html = await act('col-drop:4');
+  assert.equal(S.all("SELECT COUNT(*) n FROM pragma_table_info('people') WHERE name = 'years'")[0].n, 0);
+
+  // A new table, made and opened.
+  await act('tool:newtable');
+  html = await act('newtable-run', { tname: 'notes', c0name: 'id', c0type: 'INTEGER', c0null: false, c1name: 'body', c1type: 'TEXT', c1null: true, c1def: "it's", autoId: true });
+  assert.match(html, /Made the table notes/);
+  S.db.exec("INSERT INTO notes DEFAULT VALUES");
+  assert.deepEqual(S.all('SELECT * FROM notes'), [{ id: 1, body: "it's" }]);
+
+  // CSV into people: matched by name (E-mail → email), a known id left out, empty cells NULL where allowed.
+  html = await open('people');
+  await act('csv-open');
+  html = await act('csv-pick');
+  html = await act('csv-run', { 'map:0': 'id', 'map:1': 'name', 'map:2': 'email', skipKnown: true });
+  assert.match(html, /Imported 2 rows into people; left out 1 row whose key was there already/);
+  assert.deepEqual(S.all('SELECT id, name, email FROM people WHERE id >= 3 ORDER BY id'), [{ id: 3, name: 'Cy', email: "cy's@x.test" }, { id: 4, name: 'Dee', email: 'dee@x.test' }, { id: 5, name: 'Eve', email: null }]);
+});
