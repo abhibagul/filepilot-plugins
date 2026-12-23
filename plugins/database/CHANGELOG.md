@@ -1,5 +1,11 @@
 # Changes
 
+## 1.1.0
+
+- **Structure** laid out to read: every column and index in full (the page scrolls, not boxes inside it); a column changed or added in its own row; the table at a glance, related tables both ways (what it points to and what points to it) as links that open them, actions and the danger zone beside; the definition folded away. One column on narrow tabs.
+- **Databases panel** reorganised: the server you are on first, with its databases, **Find its sites' databases** (found and opened right there) and Add one by hand; then the other saved databases by server, those reached directly and SQLite files. A database's **Settings** can be changed (the password stays unless a new one is given). Clicking a database opens its server's tab on that database.
+- Fixed: an empty bar along the bottom of the database tab. **Ctrl+P** is now a button beside Find a table.
+
 ## 1.0.0
 
 - MySQL / MariaDB, PostgreSQL (CockroachDB too) and SQLite, through a saved SSH connection or directly.

@@ -495,7 +495,8 @@ test('WordPress tools, structure changes, new tables', async () => {
   html = await act('col-save', { cname: 'views', ctype: 'int unsigned', cdef: '0', cnull: false });
   assert.equal(log.find((x) => x.sql.startsWith('ALTER')).sql, 'ALTER TABLE `shop`.`wp_posts` ADD COLUMN `views` int unsigned NOT NULL DEFAULT 0');
   html = await act('col-edit:4');
-  assert.match(html, /Change note/);
+  // Changed in its own row, the keys in its name.
+  assert.match(html, /<tr class="dbx-editrow">[\s\S]*?name="cname" value="note"[^>]*data-autofocus/);
   log.length = 0;
   html = await act('col-save', { cname: 'notes', ctype: 'varchar(100)', cdef: '', cnull: true });
   assert.equal(log.find((x) => x.sql.startsWith('ALTER')).sql, 'ALTER TABLE `shop`.`wp_posts` CHANGE COLUMN `note` `notes` varchar(100)');
@@ -645,9 +646,10 @@ test('against a real SQLite engine: saving, undo, links, SQL checks, structure, 
   html = await act('run-sel', { sql: 'SELECT 1 AS a;\nSELECT 2 AS b;', sql_selection: 'SELECT 2 AS b' });
   assert.deepEqual(plain(P.record.grids.result.rows), [[2]]);
 
-  // Structure: add a column, rename it, an index, remove both.
+  // Structure: who points here (read from each table's foreign keys); add a column, rename it, an index, remove both.
   html = await open('people');
-  await act('view:structure');
+  html = await act('view:structure');
+  assert.match(html, /Pointed to by<\/div><ul class="dbx-links"><li><button[^>]*>posts\.author<\/button><span class="dbx-arrow"[^>]*>→<\/span><code>id<\/code>/);
   await act('col-add');
   html = await act('col-save', { cname: 'age', ctype: 'INTEGER', cdef: '0', cnull: false });
   assert.match(html, /Added the column age/);
@@ -675,4 +677,87 @@ test('against a real SQLite engine: saving, undo, links, SQL checks, structure, 
   html = await act('csv-run', { 'map:0': 'id', 'map:1': 'name', 'map:2': 'email', skipKnown: true });
   assert.match(html, /Imported 2 rows into people; left out 1 row whose key was there already/);
   assert.deepEqual(S.all('SELECT id, name, email FROM people WHERE id >= 3 ORDER BY id'), [{ id: 3, name: 'Cy', email: "cy's@x.test" }, { id: 4, name: 'Dee', email: 'dee@x.test' }, { id: 5, name: 'Eve', email: null }]);
+});
+
+test('structure: every column and index whole, links both ways, the table at a glance', async () => {
+  const { act, openTable } = await devServer({ shop: WP });
+  await openTable('wp_posts');
+  let html = await act('view:structure');
+  assert.match(html, /class="dbx-struct"/);
+  assert.match(html, /<b>Columns<\/b><span class="dbx-count">5<\/span>/);
+  for (const c of ['ID', 'post_author', 'post_title', 'post_status', 'note']) assert.match(html, new RegExp(`<b>${c}</b>`), c);
+  assert.match(html, /<b>ID<\/b><span class="fp-badge ok"[^>]*>key<\/span><span class="fp-badge info"[^>]*>auto<\/span>/);
+  // WordPress's links: the author points to the users; posts point to themselves (post_parent is not in this table).
+  assert.match(html, /Points to<\/div><ul class="dbx-links"><li><code>post_author<\/code><span class="dbx-arrow"[^>]*>⇢<\/span><button data-action="open:[^"]+#\d+" class="dbx-link"[^>]*>wp_users\.ID<\/button>/);
+  assert.match(html, /how WordPress links its tables/);
+  assert.match(html, /<b>Indexes<\/b><span class="dbx-count">1<\/span>/);
+  assert.match(html, /name="ixcols"/);
+  assert.match(html, /<b>Definition<\/b>/);
+  assert.match(html, /Primary key<\/span><b>ID<\/b>/);
+  assert.match(html, /Danger zone/);
+  assert.ok(!/<svg/.test(html), 'no drawing too small to read');
+  // Adding a column: a new row at the end, its name to type.
+  html = await act('col-add');
+  assert.match(html, /<td class="dbx-n">\+<\/td>[\s\S]*?name="cname" value=""[^>]*data-autofocus/);
+  assert.match(html, /data-action="col-add" disabled/);
+  // A related table opens from its link.
+  const link = html.match(/data-action="(open:[^"]+)" class="dbx-link"[^>]*>wp_users\.ID/)[1];
+  html = await act(link);
+  assert.match(html, /<h2>wp_users<\/h2>/);
+  // Ctrl+P is a button one can see and press, not a hidden one.
+  assert.ok(!/<button[^>]*hidden[^>]*data-shortcut/.test(html));
+  assert.match(html, /<button data-action="quick" class="dbx-ib" data-shortcut="ctrl\+p" aria-label="Open a table \(Ctrl\+P\)"/);
+});
+
+test('side panel: the server in front, its sites found and opened; settings of a saved database; opening on one database', async () => {
+  const log = [];
+  const P = await loadPlugin({
+    dir,
+    connections: [{ id: 'profile-Dev', name: 'Dev', protocol: 'sftp' }, { id: 'profile-Live', name: 'Live', protocol: 'sftp', production: true }],
+    database: {
+      query: pretendServer({ shop: WP, blog: { wp_options: WP.wp_options } }, log),
+      configs: { 'profile-Live': [{ path: '/home/u9/domains/blog.test/public_html/wp-config.php', text: "<?php define('DB_NAME', 'blog'); define('DB_USER', 'bl'); define('DB_PASSWORD', 'pw9'); define('DB_HOST', 'localhost');" }] },
+    },
+  });
+  const live = { server: 'Live', production: true };
+  let html = await P.renderPanel('databases', {});
+  assert.match(html, /No databases yet/);
+  // The server in front, nothing saved for it yet: find its sites' databases.
+  html = await P.renderPanel('databases', live);
+  assert.match(html, /This server<\/div><div class="dbs-here"><div class="dbs-here-h">[^]*?<b>Live<\/b><span class="fp-badge warn">prod<\/span>/);
+  assert.match(html, /data-action="scan-here" class="primary"/);
+  html = (await P.panelAction('databases', 'scan-here', {}, live)).html;
+  assert.match(html, /<b>blog<\/b><small>WordPress · ~\/domains\/blog\.test\/public_html\/wp-config\.php<\/small>/);
+  html = (await P.panelAction('databases', 'found-open:0', {}, live)).html;
+  const blog = JSON.parse(P.record.settings.databases)[0];
+  assert.deepEqual({ via: blog.via, database: blog.database, user: blog.user }, { via: 'profile-Live', database: 'blog', user: 'bl' });
+  assert.equal(P.record.secrets[`pw-${blog.id}`], 'pw9');
+  assert.deepEqual(plain(P.record.tabs.at(-1).state), { server: 'profile-Live' });
+  // Now it lists its database, and the rest under Other saved.
+  await P.panelAction('databases', 'add-save', { label: 'Shop', engine: 'mysql', via: 'profile-Dev', host: '', user: 'root', password: 'pw', database: 'shop', tls: 'prefer' }, {});
+  html = await P.renderPanel('databases', live);
+  assert.match(html, /data-action="open-server:profile-Live" class="dbs-here-h dbs-here-open"/);
+  assert.match(html, /Other saved <span>1<\/span>/);
+  assert.match(html, /<b>shop<\/b><small>MySQL/);
+
+  // Settings: changed and saved; an empty password keeps the saved one.
+  const shop = JSON.parse(P.record.settings.databases).find((x) => x.database === 'shop');
+  html = (await P.panelAction('databases', `edit:${shop.id}`, {}, live)).html;
+  assert.match(html, /Settings of Shop/);
+  assert.match(html, /data-action="save-entry" class="primary">Save</);
+  html = (await P.panelAction('databases', 'save-entry', { label: 'Shop (dev)', engine: 'mysql', via: 'profile-Dev', host: '', user: 'admin', password: '', database: 'shop', tls: 'require' }, live)).html;
+  assert.match(html, /Saved the settings of Shop \(dev\)/);
+  const after = JSON.parse(P.record.settings.databases).find((x) => x.id === shop.id);
+  assert.deepEqual({ name: after.name, user: after.user, tls: after.tls }, { name: 'Shop (dev)', user: 'admin', tls: 'require' });
+  assert.equal(P.record.secrets[`pw-${shop.id}`], 'pw', 'the password is kept');
+  await P.panelAction('databases', `edit:${shop.id}`, {}, live);
+  await P.panelAction('databases', 'save-entry', { label: 'Shop (dev)', engine: 'mysql', via: 'profile-Dev', user: 'admin', password: 'n3w', database: 'shop', tls: 'require' }, live);
+  assert.equal(P.record.secrets[`pw-${shop.id}`], 'n3w');
+
+  // A database clicked in the list: its server's tab, on that database.
+  await P.panelAction('databases', `open:${blog.id}`, {}, live);
+  const place = { state: P.record.tabs.at(-1).state };
+  html = await P.renderPanel('browser', place);
+  assert.match(html, new RegExp(`class="dbx-db cur" data-action="node:${blog.id}\\|blog"`));
+  assert.match(html, /<h2>blog<\/h2>/, 'its overview');
 });

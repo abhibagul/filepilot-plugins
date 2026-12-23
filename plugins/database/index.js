@@ -770,6 +770,7 @@ const STYLE = `<style>
 .dbx-head-text span { font-size: 11px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dbx-find { display: flex; gap: 6px; padding: 10px 12px 6px; }
 .dbx-find input { flex: 1; min-width: 0; }
+.dbx-find button.dbx-ib { width: 30px; height: 30px; flex: none; border: 1px solid var(--fp-border); background: var(--fp-card); }
 .dbx-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 1px; }
 .dbx-tree > * { flex-shrink: 0; }
 .dbx-cap { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fp-muted); padding: 8px 6px 4px; }
@@ -797,7 +798,7 @@ const STYLE = `<style>
 .dbx-foot { display: flex; flex-wrap: wrap; gap: 2px; padding: 8px 10px; border-top: 1px solid var(--fp-border); }
 .dbx-foot button, .dbx-ghost { height: 26px; padding: 0 8px; border: 0; background: transparent; color: var(--fp-text-2); font-size: 11.5px; }
 .dbx-foot button:hover, .dbx-ghost:hover { background: var(--fp-hover); color: var(--fp-text); }
-.dbx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dbx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; container-name: dbxmain; }
 .dbx-tabs { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 40px; padding: 0 10px; background: var(--fp-tabbar); flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .dbx-tabs::-webkit-scrollbar { display: none; }
 /* The line under the tabs; the tab in front covers it and runs into its panel. */
@@ -882,6 +883,66 @@ details.dbx-menu.dbx-up > div { top: auto; bottom: 32px; left: 0; right: auto; }
 .dbx-qi:hover, .dbx-qi:focus-visible { background: var(--fp-hover); }
 .dbx-qi span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dbx-qi small { color: var(--fp-muted); font-size: 11px; }
+/* Pages that scroll keep each part whole: never squeezed into a box of its own. */
+.dbx-scroll > *, .dbx-over > * { flex-shrink: 0; }
+/* Structure: columns and indexes on the left, the table at a glance on the right. */
+.dbx-struct { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+@container dbxmain (max-width: 1000px) { .dbx-struct { grid-template-columns: minmax(0, 1fr); } }
+.dbx-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.dbx-sec { border: 1px solid var(--fp-border); border-radius: 12px; background: var(--fp-card); min-width: 0; overflow: hidden; }
+.dbx-sec-h { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--fp-border); }
+.dbx-sec-h b { font-size: 13px; }
+.dbx-count { font-size: 11px; color: var(--fp-muted); font-family: 'Fira Code', ui-monospace, monospace; }
+.dbx-sec-f { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--fp-border); background: var(--fp-sunken); }
+.dbx-sec-f input:not([type=checkbox]) { flex: 1; min-width: 0; }
+.dbx-tw { overflow-x: auto; }
+table.dbx-st { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.dbx-st th { text-align: left; padding: 7px 10px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--fp-muted); background: var(--fp-sunken); border-bottom: 1px solid var(--fp-border); white-space: nowrap; }
+table.dbx-st td { padding: 6px 10px; border-bottom: 1px solid var(--fp-border); vertical-align: middle; }
+table.dbx-st tbody tr:last-child td { border-bottom: 0; }
+table.dbx-st tbody tr:hover td { background: var(--fp-hover); }
+table.dbx-st code, .dbx-links code, .dbx-chips code { font: 11.5px 'Fira Code', ui-monospace, monospace; }
+.dbx-n { width: 34px; color: var(--fp-muted); font: 11px 'Fira Code', ui-monospace, monospace; text-align: right; }
+.dbx-cname { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dbx-cname b { font-weight: 600; }
+.dbx-type { color: var(--fp-text-2); white-space: nowrap; }
+.dbx-yes { color: var(--fp-text-2); }
+.dbx-none { color: var(--fp-muted); }
+.dbx-warn { color: var(--fp-warn); }
+.dbx-extra { font-size: 11px; color: var(--fp-muted); margin-left: 4px; }
+.dbx-acts { width: 1%; white-space: nowrap; text-align: right; }
+.dbx-acts > button + button { margin-left: 4px; }
+button.dbx-ib { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--fp-muted); justify-content: center; }
+button.dbx-ib:hover { background: var(--fp-sunken); color: var(--fp-text); }
+button.dbx-ib.bad:hover { color: var(--fp-error); background: color-mix(in srgb, var(--fp-error) 10%, transparent); }
+tr.dbx-editrow td { background: color-mix(in srgb, var(--fp-brand) 7%, transparent) !important; }
+tr.dbx-editrow input:not([type=checkbox]) { width: 100%; min-width: 90px; height: 28px; }
+.dbx-rel { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: var(--fp-info); }
+button.dbx-link { height: auto; padding: 0 2px; border: 0; background: transparent; color: var(--fp-info); font: 500 11.5px 'Fira Code', ui-monospace, monospace; }
+button.dbx-link:hover { text-decoration: underline; background: transparent; }
+.dbx-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.dbx-chips code { padding: 1px 6px; border-radius: 5px; background: var(--fp-sunken); border: 1px solid var(--fp-border); }
+details.dbx-def > summary { cursor: pointer; border-bottom: 0; }
+details.dbx-def[open] > summary { border-bottom: 1px solid var(--fp-border); }
+details.dbx-def .dbx-pre { margin: 12px 14px; max-height: 360px; }
+.dbx-facts { display: grid; grid-template-columns: 1fr 1fr; }
+.dbx-fact { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; min-width: 0; border-bottom: 1px solid var(--fp-border); }
+.dbx-fact:nth-child(odd) { border-right: 1px solid var(--fp-border); }
+.dbx-fact span { font-size: 11px; color: var(--fp-muted); }
+.dbx-fact b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-rel-h { padding: 10px 14px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--fp-muted); }
+ul.dbx-links { list-style: none; margin: 0; padding: 4px 8px 10px; display: flex; flex-direction: column; }
+ul.dbx-links li { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px; border-radius: 6px; min-width: 0; }
+ul.dbx-links li:hover { background: var(--fp-hover); }
+.dbx-arrow { color: var(--fp-muted); }
+.dbx-rel-note { padding: 8px 14px 10px; border-top: 1px solid var(--fp-border); font-size: 11px; color: var(--fp-muted); }
+ul.dbx-links li > * { flex: none; }
+ul.dbx-links button.dbx-link { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+code.dbx-def-v { display: inline-block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+@container dbxmain (max-width: 720px) { table.dbx-st .dbx-n { display: none; } code.dbx-def-v { max-width: 96px; } .dbx-struct { padding: 12px; } }
+.dbx-stackbtn { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+.dbx-stackbtn button { justify-content: flex-start; }
+.dbx-col .dbx-danger { margin-top: 0; }
 .dbx-ro { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--fp-border); background: var(--fp-card); }
 .dbx-ro > span { flex: 1; color: var(--fp-muted); font-size: 12px; }
 </style>`;
@@ -920,6 +981,17 @@ async function renderBrowser(ctx) {
   if (!list.length && !server) return `${STYLE}<div class="fp-fill"><div class="dbx-empty"><b>This database is no longer saved</b><span>Open it again from the Databases panel.</span></div></div>`;
   if (ws.nodes === null) await loadNodes(ws, list);
   if (!ws.restored) await restoreWs(key, ws);
+  // Opened from the side panel on one database: show that one.
+  if (ws.focus) {
+    const fn = (ws.nodes || []).find((x) => x.entry.id === ws.focus && !x.error);
+    if (fn) {
+      ws.current = fn.key;
+      ws.expanded[fn.key] = true;
+      const front = ws.tabs.find((t) => t.id === ws.active);
+      if (front && front.node !== fn.key) ws.active = null;
+    }
+    ws.focus = null;
+  }
   const first = (ws.nodes || []).find((n) => !n.error);
   const info = first && opened.get(first.entry.id) ? opened.get(first.entry.id).info : null;
   const production = !!(info && info.production);
@@ -960,7 +1032,7 @@ async function renderBrowser(ctx) {
   }
   const side = `<div class="dbx-side">
     <div class="dbx-head"><span class="dbx-badge" aria-hidden="true">${esc(initials(serverLabel))}</span><span class="dbx-head-text"><b>${esc(serverLabel)}</b><span>${esc(info ? `${info.server}${info.tunnel ? ' · through SSH' : ''}` : 'Not connected')}</span></span>${production ? '<span class="fp-badge warn">prod</span>' : ''}${btn('refresh-all', icon('RefreshCw'), 'class="dbx-ghost" title="Read again" aria-label="Read again"')}</div>
-    <div class="dbx-find"><input type="search" placeholder="Find a table" data-filter="tables" aria-label="Find a table">${btn('new-query', '+ SQL', 'title="New SQL tab"')}</div>
+    <div class="dbx-find"><input type="search" placeholder="Find a table" data-filter="tables" aria-label="Find a table">${btn('quick', icon('Search'), 'class="dbx-ib" data-shortcut="ctrl+p" aria-label="Open a table (Ctrl+P)" data-tip="Open a table · Ctrl+P"')}${btn('new-query', '+ SQL', 'title="New SQL tab"')}</div>
     <div class="dbx-tree">${pins ? '' : `<div class="dbx-cap" style="display:flex;align-items:center">Databases<span style="flex:1"></span>${btn('tool:add', '+', 'class="dbx-ghost" style="width:auto;height:22px;padding:0 8px" title="Add a database" aria-label="Add a database"')}</div>`}${tree || '<span class="fp-muted" style="padding:4px 6px">None yet.</span>'}${found}</div>
     <div class="dbx-foot">${btn('tool:backup', 'Back up')}${btn('tool:import', 'Import', production ? 'data-confirm="This is a production server. Import a file into it?"' : '')}<details class="dbx-menu dbx-up"><summary>Tools</summary><div>${TOOL_MENU.map(([a, l]) => btn(`tool:${a}`, l)).join('')}</div></details></div>
   </div>`;
@@ -1006,7 +1078,7 @@ async function renderBrowser(ctx) {
     main = `<div class="dbx-empty"><b>Could not show it</b><span>${esc(err.message || err)}</span>${btn('reload-tab', 'Try again')}</div>`;
   }
   const quick = ws.quick ? await drawQuick(ws) : '';
-  const html = `${STYLE}<div class="fp-fill"><div class="dbx">${side}<div class="dbx-main"><div class="dbx-tabs" role="tablist" aria-label="Open tables and queries">${tabs}${btn('new-query', '+', 'class="dbx-plus" aria-label="New SQL tab" title="New SQL tab"')}</div>${ws.note ? `<div class="dbx-note">${notice(ws.note)}</div>` : ''}<div class="dbx-body">${main}</div></div>${quick}</div></div>${btn('quick', '', 'hidden data-shortcut="ctrl+p" aria-hidden="true" tabindex="-1"')}`;
+  const html = `${STYLE}<div class="fp-fill"><div class="dbx">${side}<div class="dbx-main"><div class="dbx-tabs" role="tablist" aria-label="Open tables and queries">${tabs}${btn('new-query', '+', 'class="dbx-plus" aria-label="New SQL tab" title="New SQL tab"')}</div>${ws.note ? `<div class="dbx-note">${notice(ws.note)}</div>` : ''}<div class="dbx-body">${main}</div></div>${quick}</div></div>`;
   return { html, grids, code };
 }
 
@@ -1089,32 +1161,7 @@ async function drawTableTab(ws, tab, production, gridId = 'rows') {
       <select name="fop" aria-label="How"><option value="=">is</option><option value="contains">contains</option><option value="null">is NULL</option><option value="raw">SQL condition…</option></select>
       <input name="fval" placeholder="value" data-submit="filter-add" style="flex:1;max-width:320px" aria-label="Value">${btn('filter-add', 'Add', 'class="primary"')}${btn('filter-open', 'Cancel')}</div>`
     : '';
-  if (tab.view === 'structure') {
-    const ro = !isTable || e.readOnly;
-    const cols = d.columns.map((c, i) => `<tr><td>${esc(c.name)}${c.key === 'PRI' ? ' <span class="fp-badge">key</span>' : ''}${tab.rels && tab.rels[c.name] ? ` <span class="fp-badge info" title="${tab.rels[c.name].inferred ? 'As WordPress uses it' : 'A foreign key'}">→ ${esc(tab.rels[c.name].table)}</span>` : ''}</td><td class="fp-mono">${esc(c.type)}</td><td>${c.nullable ? 'yes' : 'no'}</td><td class="fp-mono">${c.def === null || c.def === undefined ? '' : esc(c.def)}</td><td>${esc(c.extra)}</td><td>${ro ? '' : `<span class="fp-row" style="flex-wrap:nowrap">${btn(`col-edit:${i}`, 'Change', 'class="dbx-ghost"')}${btn(`col-drop:${i}`, 'Remove', `class="dbx-ghost" style="color:var(--fp-error)" data-confirm="Remove the column ${esc(c.name)} and what it holds? FilePilot backs the table up first." data-confirm-label="Remove"`)}</span>`}</td></tr>`).join('');
-    const engine2 = engineOf(e);
-    const editing = tab.colForm;
-    const colForm = editing
-      ? `<div class="fp-card"><div class="fp-card-title">${editing.index === null ? 'Add a column' : `Change ${esc(editing.name)}`}</div><datalist id="dbx-types">${(COMMON_TYPES[engine2] || []).map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
-        <div class="fp-row"><input name="cname" value="${esc(editing.name || '')}" placeholder="Name" style="flex:1"><input name="ctype" list="dbx-types" value="${esc(editing.type || '')}" placeholder="Type" style="flex:1"><input name="cdef" value="${esc(editing.def ?? '')}" placeholder="Default (none)" style="flex:1"><label class="fp-check"><input type="checkbox" name="cnull" ${editing.nullable !== false ? 'checked' : ''}> May be empty</label></div>
-        <div class="fp-row">${btn('col-save', editing.index === null ? 'Add it' : 'Save', 'class="primary"')}${btn('col-cancel', 'Cancel')}</div>${engine2 === 'sqlite' && editing.index !== null ? '<span class="fp-hint">SQLite can only rename a column here.</span>' : ''}</div>`
-      : '';
-    const near = Object.entries(tab.rels || {});
-    const into = (list || []).length ? Object.values(ws.relIndex?.[tab.node] || {}).filter((r) => r.to === tab.table.name) : [];
-    const diagram = near.length || into.length ? relationDiagram(tab.table.name, near.map(([c, r]) => ({ from: c, table: r.table, column: r.column })), into) : '';
-    const idx = d.indexes.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.unique ? 'unique' : ''}</td><td class="fp-mono">${esc(i.columns.join(', ') || i.def || '')}</td><td>${i.name === 'PRIMARY' || /_pkey$/.test(i.name) || e.readOnly ? '' : btn(`index-drop:${i.name}`, 'Remove', `class="dbx-ghost" style="color:var(--fp-error)" data-confirm="Remove the index ${esc(i.name)}?" data-confirm-label="Remove"`)}</td></tr>`).join('');
-    return {
-      main: `${head}<div class="dbx-scroll"><div class="fp-table-box"><table><thead><tr><th>Column</th><th>Type</th><th>Empty (NULL)</th><th>Default</th><th></th><th></th></tr></thead><tbody>${cols}</tbody></table></div>
-        ${ro ? '' : `<div class="fp-row">${btn('col-add', '+ Column')}</div>`}${colForm}
-        <div class="fp-between"><h3>Indexes</h3></div><div class="fp-table-box"><table><tbody>${idx || '<tr><td class="fp-muted">None.</td></tr>'}</tbody></table></div>
-        ${ro ? '' : `<div class="fp-row"><input name="ixcols" placeholder="Columns, e.g. email or last_name, first_name" style="flex:1"><label class="fp-check"><input type="checkbox" name="ixunique"> Unique</label>${btn('index-add', '+ Index')}</div>`}
-        ${diagram ? `<h3>Related tables</h3>${diagram}` : ''}
-        ${d.create ? `<div class="fp-between"><h3>How it is made</h3>${btn('create-to-sql', 'Open in an SQL tab')}</div><pre class="dbx-pre">${esc(d.create)}</pre>` : ''}
-        <div class="fp-row">${btn('tool:backup-table', 'Back up this table')}</div>
-        ${isTable && !e.readOnly ? dangerZone(tab.table.name, production, ws.autoBackup !== false) : ''}</div>`,
-      grids: {},
-    };
-  }
+  if (tab.view === 'structure') return { main: `${head}${await drawStructure(ws, tab, n, d, production, isTable)}`, grids: {} };
   const rows = await loadRows(e, tab, d);
   tab.shown = rows;
   const hidden = rows.columns.map((c) => c.name === '__rowid');
@@ -1173,30 +1220,102 @@ function dangerZone(name, production, backs) {
     <div class="dbx-danger-row"><div><b>Delete this table</b><span>Removes the table and all its rows.</span></div>${btn('drop-table', 'Delete the table', `class="danger" data-confirm="Delete the table ${esc(name)} and all its rows?${safe}${prod}" data-confirm-label="Delete it"`)}</div></section>`;
 }
 
-/** The table among those it points to and those that point to it, joined by lines. */
-function relationDiagram(name, out, into) {
-  const W = 640;
-  const boxW = 190;
-  const rowH = 46;
-  const left = into.slice(0, 8);
-  const right = out.slice(0, 8);
-  const H = Math.max(left.length, right.length, 1) * rowH + 20;
-  const cy = H / 2;
-  const box = (x, y, label, sub, main) => `<rect x="${x}" y="${y - 16}" width="${boxW}" height="32" rx="8" fill="${main ? 'var(--fp-selected)' : 'var(--fp-card)'}" stroke="var(--fp-border-2)"/><text x="${x + 10}" y="${y - 1}" font-size="12" font-weight="600" fill="var(--fp-text)">${esc(label.slice(0, 24))}</text>${sub ? `<text x="${x + 10}" y="${y + 11}" font-size="10" fill="var(--fp-muted)">${esc(sub.slice(0, 30))}</text>` : ''}`;
-  const lines = [];
-  const boxes = [box(W / 2 - boxW / 2, cy, name, '', true)];
-  left.forEach((r, i) => {
-    const y = 26 + i * rowH;
-    lines.push(`<path d="M ${boxW + 10} ${y} C ${W / 2 - 60} ${y}, ${W / 2 - 160} ${cy}, ${W / 2 - boxW / 2} ${cy}" stroke="var(--fp-border-2)" fill="none"/>`);
-    boxes.push(box(10, y, r.table, `${r.column} → here`, false));
-  });
-  right.forEach((r, i) => {
-    const y = 26 + i * rowH;
-    lines.push(`<path d="M ${W / 2 + boxW / 2} ${cy} C ${W / 2 + 160} ${cy}, ${W - boxW - 60} ${y}, ${W - boxW - 10} ${y}" stroke="var(--fp-brand)" fill="none"/>`);
-    boxes.push(box(W - boxW - 10, y, r.table, `from ${r.from}`, false));
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="Tables related to ${esc(name)}">${lines.join('')}${boxes.join('')}</svg>`;
+/** The tables whose columns point to `t`: declared foreign keys, and WordPress's links. */
+async function relationsInto(e, t, list, prefix) {
+  const engine = engineOf(e);
+  const out = [];
+  let r = [];
+  if (engine === 'mysql') r = rowsOf(await q(e, 'SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME = ?', [t.db, t.name]).catch(() => []));
+  else if (engine === 'postgres') r = rowsOf(await q(e, "SELECT cl.relname, a.attname, af.attname FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = c.confkey[1] WHERE c.contype = 'f' AND c.confrelid = ?::regclass", [tableRef(engine, t)]).catch(() => []));
+  else for (const x of list.filter((y) => y.type === 'table').slice(0, 80)) for (const f of rowsOf(await q(e, `PRAGMA foreign_key_list(${qi(engine, x.name)})`).catch(() => []))) if (String(f[2]) === t.name) r.push([x.name, f[3], f[4]]);
+  for (const x of r) out.push({ table: String(x[0]), column: String(x[1]), toColumn: String(x[2]) });
+  if (prefix) for (const l of wpLinks(prefix)) if (l.to === t.name && list.some((y) => y.name === l.table) && !out.some((o) => o.table === l.table && o.column === l.column)) out.push({ table: l.table, column: l.column, toColumn: l.toColumn, inferred: true });
+  return out;
 }
+
+/** An index's columns: listed by MySQL and SQLite, read from its definition on PostgreSQL. */
+const indexColumns = (i) => (i.columns.length ? i.columns : ((String(i.def || '').match(/\(([^)]*)\)\s*$/) || [])[1] || '').split(',').map((x) => x.trim().replace(/^"|"$/g, '')).filter(Boolean));
+
+/**
+ * A table's structure, laid out to read: its columns and indexes in full (the
+ * page scrolls, never a box inside it), the definition folded away; beside them
+ * the table at a glance, the tables it links with, what to do, and the danger zone.
+ */
+async function drawStructure(ws, tab, n, d, production, isTable) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  const ro = !isTable || !!e.readOnly;
+  const list = ws.tables[tab.node] || [];
+  if (!tab.into) tab.into = await relationsInto(e, tab.table, list, wpPrefixOf(list) || '').catch(() => []);
+  const rels = tab.rels || {};
+  const opener = (name, label, extra = '') => {
+    const i = list.findIndex((x) => x.name === name);
+    return i < 0 ? `<span class="fp-mono">${esc(label)}</span>` : btn(`open:${n.key}#${i}`, esc(label), `class="dbx-link" title="Open ${esc(name)}" ${extra}`);
+  };
+  const none = '<span class="dbx-none">—</span>';
+  const def = (v) => (v === null || v === undefined || v === '' ? none : /^null$/i.test(String(v)) ? '<span class="dbx-none">NULL</span>' : `<code class="dbx-def-v" title="${esc(v)}">${esc(v)}</code>`);
+  const indexed = new Map();
+  for (const i of d.indexes) for (const c of indexColumns(i)) if (!(i.name === 'PRIMARY' || /_pkey$/.test(i.name))) indexed.set(c, indexed.get(c) || (i.unique ? 'unique' : 'indexed'));
+  const f = tab.colForm;
+  const types = `<datalist id="dbx-types">${(COMMON_TYPES[engine] || []).map((t) => `<option value="${esc(t)}">`).join('')}</datalist>`;
+  const editRow = (i) => `<tr class="dbx-editrow"><td class="dbx-n">${i === null ? '+' : i + 1}</td>
+    <td><input name="cname" value="${esc(f.name || '')}" placeholder="column_name" aria-label="Column name" data-autofocus data-submit="col-save"></td>
+    <td><input name="ctype" list="dbx-types" value="${esc(f.type || '')}" placeholder="${esc((COMMON_TYPES[engine] || ['text'])[2] || 'text')}" aria-label="Type" data-submit="col-save"></td>
+    <td><label class="fp-check"><input type="checkbox" name="cnull" ${f.nullable !== false ? 'checked' : ''}> NULL</label></td>
+    <td><input name="cdef" value="${esc(f.def ?? '')}" placeholder="none" aria-label="Default" data-submit="col-save"></td>
+    <td class="dbx-acts">${btn('col-save', i === null ? 'Add' : 'Save', 'class="primary"')}${btn('col-cancel', 'Cancel')}</td></tr>`;
+  const colRows = d.columns
+    .map((c, i) => {
+      if (f && f.index === i) return editRow(i);
+      const rel = rels[c.name];
+      const badges = [
+        d.pk.includes(c.name) ? '<span class="fp-badge ok" title="Primary key">key</span>' : '',
+        c.auto ? '<span class="fp-badge info" title="Numbered by itself">auto</span>' : '',
+        indexed.get(c.name) ? `<span class="fp-badge" title="In an index">${indexed.get(c.name)}</span>` : '',
+        rel ? `<span class="dbx-rel" title="${esc(`${rel.table}.${rel.column}`)} (${rel.inferred ? 'how WordPress links them' : 'a foreign key'})">${rel.inferred ? '⇢' : '→'} ${opener(rel.table, rel.table)}</span>` : '',
+      ].join('');
+      const extra = String(c.extra || '').replace(/DEFAULT_GENERATED\s*/i, '').replace(/^(auto_increment|identity)$/i, '').trim();
+      return `<tr><td class="dbx-n">${i + 1}</td><td><div class="dbx-cname"><b>${esc(c.name)}</b>${badges}${extra ? `<span class="dbx-extra">${esc(extra)}</span>` : ''}</div></td><td><code class="dbx-type">${esc(c.type)}</code></td>
+        <td>${c.nullable ? '<span class="dbx-yes">yes</span>' : none}</td><td>${def(c.def)}</td>
+        <td class="dbx-acts">${ro ? '' : `${btn(`col-edit:${i}`, icon('Pencil'), `class="dbx-ib" aria-label="Change ${esc(c.name)}" data-tip="Change"`)}${btn(`col-drop:${i}`, icon('Trash2'), `class="dbx-ib bad" aria-label="Remove ${esc(c.name)}" data-tip="Remove" data-confirm="Remove the column ${esc(c.name)} and what it holds? FilePilot backs the table up first." data-confirm-label="Remove"`)}`}</td></tr>`;
+    })
+    .join('');
+  const columns = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Columns</b><span class="dbx-count">${d.columns.length}</span><span style="flex:1"></span>${ro ? '' : btn('col-add', `${icon('Plus')} Add column`, f && f.index === null ? 'disabled' : '')}</div>
+    <div class="dbx-tw"><table class="dbx-st"><thead><tr><th class="dbx-n">#</th><th>Name</th><th>Type</th><th>NULL</th><th>Default</th><th></th></tr></thead><tbody>${colRows}${f && f.index === null ? editRow(null) : ''}</tbody></table></div>
+    ${f && engine === 'sqlite' && f.index !== null ? '<div class="dbx-sec-f fp-hint">SQLite can only rename a column here; change its type with SQL.</div>' : ''}${types}</section>`;
+
+  const idxRows = d.indexes
+    .map((i) => {
+      const primary = i.name === 'PRIMARY' || /_pkey$/.test(i.name);
+      return `<tr><td><b class="fp-mono">${esc(i.name)}</b></td><td><div class="dbx-chips">${indexColumns(i).map((c) => `<code>${esc(c)}</code>`).join('') || `<code>${esc(i.def || '')}</code>`}</div></td>
+        <td>${primary ? '<span class="fp-badge ok">primary</span>' : i.unique ? '<span class="fp-badge">unique</span>' : none}</td>
+        <td class="dbx-acts">${primary || ro ? '' : btn(`index-drop:${i.name}`, icon('Trash2'), `class="dbx-ib bad" aria-label="Remove the index ${esc(i.name)}" data-tip="Remove" data-confirm="Remove the index ${esc(i.name)}? Queries that used it get slower; the data stays." data-confirm-label="Remove"`)}</td></tr>`;
+    })
+    .join('');
+  const indexes = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Indexes</b><span class="dbx-count">${d.indexes.length}</span></div>
+    <div class="dbx-tw"><table class="dbx-st"><thead><tr><th>Name</th><th>Columns</th><th>Kind</th><th></th></tr></thead><tbody>${idxRows || '<tr><td colspan="4" class="dbx-none">No indexes.</td></tr>'}</tbody></table></div>
+    ${ro ? '' : `<div class="dbx-sec-f"><input name="ixcols" placeholder="New index on: email  or  last_name, first_name" data-submit="index-add" aria-label="Columns of a new index"><label class="fp-check"><input type="checkbox" name="ixunique"> Unique</label>${btn('index-add', `${icon('Plus')} Add index`)}</div>`}</section>`;
+
+  const definition = d.create ? `<details class="dbx-sec dbx-def"><summary class="dbx-sec-h"><b>Definition</b><span class="dbx-count">${esc(tab.table.type === 'view' ? 'CREATE VIEW' : 'CREATE TABLE')}</span><span style="flex:1"></span></summary><pre class="dbx-pre">${esc(d.create)}</pre><div class="dbx-sec-f">${btn('create-to-sql', `${icon('Code2')} Open in an SQL tab`)}</div></details>` : '';
+
+  const t = tab.table;
+  const fact = (k, v) => `<div class="dbx-fact"><span>${k}</span><b>${v}</b></div>`;
+  const summary = `<section class="dbx-sec"><div class="dbx-sec-h"><b>${t.type === 'view' ? 'View' : 'Table'}</b><span style="flex:1"></span>${btn('view:data', 'Show rows')}</div><div class="dbx-facts">
+    ${fact('Rows', t.rows === null || t.rows === undefined ? '—' : `~${Number(t.rows).toLocaleString('en')}`)}${t.size ? fact('On disk', size(t.size)) : ''}
+    ${fact('Primary key', d.pk.length ? esc(d.pk.join(', ')) : '<span class="dbx-warn">none</span>')}${fact('Database', `${esc(n.label)}${e.readOnly ? ' · read only' : ''}`)}</div>
+    ${!d.pk.length && isTable ? '<div class="dbx-sec-f fp-hint">Without a primary key, rows are changed with SQL rather than in the grid.</div>' : ''}</section>`;
+  const arrow = (r) => `<span class="dbx-arrow" title="${r.inferred ? 'How WordPress links them' : 'A foreign key'}">${r.inferred ? '⇢' : '→'}</span>`;
+  const outLinks = Object.entries(rels).map(([c, r]) => `<li><code>${esc(c)}</code>${arrow(r)}${opener(r.table, `${r.table}.${r.column}`)}</li>`);
+  const inLinks = (tab.into || []).map((r) => `<li>${opener(r.table, `${r.table}.${r.column}`)}${arrow(r)}<code>${esc(r.toColumn)}</code></li>`);
+  const wpNote = [...Object.values(rels), ...(tab.into || [])].some((r) => r.inferred) ? '<div class="dbx-rel-note">⇢ how WordPress links its tables (it declares no foreign keys)</div>' : '';
+  const related = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Related tables</b><span class="dbx-count">${outLinks.length + inLinks.length}</span></div>
+    ${outLinks.length || inLinks.length ? `${outLinks.length ? `<div class="dbx-rel-h">Points to</div><ul class="dbx-links">${outLinks.join('')}</ul>` : ''}${inLinks.length ? `<div class="dbx-rel-h">Pointed to by</div><ul class="dbx-links">${inLinks.join('')}</ul>` : ''}${wpNote}` : '<div class="dbx-sec-f dbx-none">No links to other tables.</div>'}</section>`;
+  const actions = `<section class="dbx-sec"><div class="dbx-sec-h"><b>Actions</b></div><div class="dbx-stackbtn">${btn('tool:backup-table', `${icon('Archive')} Back up this table`)}${d.create ? btn('create-to-sql', `${icon('Code2')} Definition in an SQL tab`) : ''}${btn('tool:backups', `${icon('History')} Backups FilePilot made`)}</div></section>`;
+
+  return `<div class="dbx-struct"><div class="dbx-col">${columns}${indexes}${definition}</div>
+    <div class="dbx-col">${summary}${related}${actions}${isTable && !e.readOnly ? dangerZone(t.name, production, ws.autoBackup !== false) : ''}</div></div>`;
+}
+
 
 async function drawQueryTab(ws, tab, production) {
   const okNodes = (ws.nodes || []).filter((x) => !x.error);
@@ -1399,16 +1518,7 @@ FilePilotAPI.registerPanel('browser', {
         case 'scan': {
           const server = state.server || (list[0] && list[0].via);
           if (!server) break;
-          const files = await FilePilotAPI.db.findConfigs(server);
-          const have = await entries();
-          ws.found = [];
-          for (const f of files) {
-            const found = parseSiteConfig(f.path.split('/').pop(), f.text);
-            if (!found || found.engine === 'sqlite' || !found.database) continue;
-            const host = isLocalHost(found.host) ? '127.0.0.1' : found.host;
-            const known = have.some((x) => x.via === server && (x.database || '') === found.database && (x.user || '') === found.user) || ws.found.some((x) => x.found.database === found.database && x.found.user === found.user);
-            if (!known) ws.found.push({ path: f.path, found: { ...found, host } });
-          }
+          ws.found = await findSiteDbs(server);
           say('ok', ws.found.length ? `Found ${plural(ws.found.length, 'more database')} on this server.` : 'No other sites’ databases found on this server.');
           break;
         }
@@ -1416,8 +1526,7 @@ FilePilotAPI.registerPanel('browser', {
           const f = (ws.found || [])[Number(arg)];
           const server = state.server || (list[0] && list[0].via);
           if (!f || !server) break;
-          const name = await serverName(server);
-          const e = await addEntry({ name: `${f.found.database} (${name})`, engine: f.found.engine, via: server, host: f.found.host, port: f.found.port || null, user: f.found.user, database: f.found.database, tls: 'prefer', prefix: f.found.prefix || '', from: f.path }, f.found.password);
+          const e = await saveFound(server, f);
           ws.found = ws.found.filter((x) => x !== f);
           ws.nodes = null;
           await loadNodes(ws, await wsEntries(state));
@@ -1483,6 +1592,8 @@ FilePilotAPI.registerPanel('browser', {
         case 'reload-tab':
           if (tab) {
             tab.desc = null;
+            tab.rels = null;
+            tab.into = null;
             tab.loads = (tab.loads || 0) + 1;
           }
           break;
@@ -2355,7 +2466,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
   const reloadAll = () => {
     ws.tables = {};
     ws.words = {};
-    for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.rels = null), (t.loads += 1));
+    for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.rels = null), (t.into = null), (t.loads += 1));
   };
   switch (verb) {
     // ── Quick open, pins, a table beside another, links between rows
@@ -2914,7 +3025,7 @@ async function entryForm(e, via) {
     ]
       .map(([k, l]) => `<option value="${k}" ${k === (x.tls || 'prefer') ? 'selected' : ''}>${l}</option>`)
       .join('')}</select></div>
-    <div class="fp-row">${btn(e ? 'save-entry' : 'add-save', 'Save and open', 'class="primary"')}${btn(e ? 'edit-cancel-entry' : 'add-cancel', 'Cancel')}</div></div>`;
+    <div class="fp-row">${btn(e ? 'save-entry' : 'add-save', e ? 'Save' : 'Save and open', 'class="primary"')}${btn(e ? 'edit-cancel-entry' : 'add-cancel', 'Cancel')}</div></div>`;
 }
 
 function readForm(values) {
@@ -2937,63 +3048,205 @@ function entryLabel(e) {
   return `${engineLabel(e)}${e.database ? ' · ' + e.database : ''}`;
 }
 
+/** The sites' databases on a saved SSH server not saved yet, read from their settings files. */
+async function findSiteDbs(server) {
+  const files = await FilePilotAPI.db.findConfigs(server);
+  const have = await entries();
+  const out = [];
+  for (const f of files) {
+    const found = parseSiteConfig(f.path.split('/').pop(), f.text);
+    if (!found || found.engine === 'sqlite' || !found.database) continue;
+    const host = isLocalHost(found.host) ? '127.0.0.1' : found.host;
+    const known = have.some((x) => x.via === server && (x.database || '') === found.database && (x.user || '') === found.user) || out.some((x) => x.found.database === found.database && x.found.user === found.user);
+    if (!known) out.push({ path: f.path, found: { ...found, host } });
+  }
+  return out;
+}
+
+/** Save a database found on a server, with its own login. */
+async function saveFound(server, f) {
+  const name = await serverName(server);
+  return addEntry({ name: `${f.found.database} (${name})`, engine: f.found.engine, via: server, host: f.found.host, port: f.found.port || null, user: f.found.user, database: f.found.database, tls: 'prefer', prefix: f.found.prefix || '', from: f.path }, f.found.password);
+}
+
+/** The side panel's form, the database it edits (null: a new one), what the last scan found. */
+let editing = null;
+let sideFound = null;
+
+const SIDE_STYLE = `<style>
+.dbs { display: flex; flex-direction: column; gap: 14px; }
+.dbs-top { display: flex; gap: 6px; }
+.dbs-top > button:first-child { flex: 1; }
+.dbs-top > button.dbs-ib { width: 34px; padding: 0; justify-content: center; flex: none; }
+.dbs-cap { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--fp-muted); padding: 0 2px; }
+.dbs-cap span { font-family: 'Fira Code', ui-monospace, monospace; letter-spacing: 0; }
+.dbs-here { border: 1px solid color-mix(in srgb, var(--fp-brand) 35%, var(--fp-border)); background: color-mix(in srgb, var(--fp-brand) 5%, var(--fp-card)); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.dbs-here-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dbs-here-h b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.dbs-here p { margin: 0; font-size: 11.5px; color: var(--fp-text-2); line-height: 1.45; }
+.dbs-here > button { width: 100%; }
+.dbs-here .dbs-group button.dbs-ib { width: 28px; }
+.dbs-here .dbs-group button.dbs-open { width: auto; }
+.dbs-here > button.dbs-here-open { height: auto; min-height: 30px; padding: 2px 4px; margin: -2px -4px 0; width: calc(100% + 8px); border: 0; background: transparent; justify-content: flex-start; text-align: left; }
+.dbs-here > button.dbs-here-open:hover { background: color-mix(in srgb, var(--fp-brand) 10%, transparent); }
+.dbs-here-h small { font-size: 10.5px; color: var(--fp-muted); font-weight: 400; white-space: nowrap; }
+.dbs-found { display: flex; flex-direction: column; gap: 4px; }
+.dbs-found > div { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--fp-card); border: 1px solid var(--fp-border); min-width: 0; }
+.dbs-found > div > span { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.dbs-found b { font: 600 12px 'Fira Code', ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbs-found small { font-size: 10.5px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbs-here .dbs-found button { width: auto; height: 26px; padding: 0 10px; flex: none; }
+.dbs-group { border: 1px solid var(--fp-border); border-radius: 12px; background: var(--fp-card); overflow: hidden; }
+.dbs-gh { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 6px 8px 6px 12px; border: 0; border-radius: 0; background: var(--fp-sunken); border-bottom: 1px solid var(--fp-border); justify-content: flex-start; text-align: left; }
+.dbs-gh:hover { background: var(--fp-hover); }
+.dbs-gh > span { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.dbs-gh b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbs-gh small { font-size: 10.5px; color: var(--fp-muted); font-weight: 400; }
+.dbs-row { display: flex; align-items: center; gap: 2px; padding-right: 4px; min-width: 0; }
+.dbs-row + .dbs-row { border-top: 1px solid var(--fp-border); }
+.dbs-row:hover { background: var(--fp-hover); }
+.dbs-row > button.dbs-open { flex: 1; min-width: 0; height: auto; min-height: 38px; padding: 6px 6px 6px 12px; border: 0; background: transparent; justify-content: flex-start; gap: 9px; text-align: left; font-weight: 400; }
+.dbs-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--fp-brand); }
+.dbs-dot.pg { background: var(--fp-info); }
+.dbs-dot.lite { background: var(--fp-warn); }
+.dbs-name { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.dbs-name b { font: 500 12px 'Fira Code', ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbs-name small { font-size: 10.5px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.dbs-ib { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--fp-muted); justify-content: center; flex: none; }
+button.dbs-ib:hover { background: var(--fp-sunken); color: var(--fp-text); }
+button.dbs-ib.bad:hover { color: var(--fp-error); background: color-mix(in srgb, var(--fp-error) 10%, transparent); }
+.dbs-empty { border: 1px dashed var(--fp-border-2); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 12px; color: var(--fp-text-2); }
+.dbs-empty b { color: var(--fp-text); font-size: 13px; }
+.dbs-here button.dbx-ghost { height: 28px; border: 0; background: transparent; color: var(--fp-text-2); font-weight: 500; }
+.dbs-here button.dbx-ghost:hover { background: var(--fp-hover); color: var(--fp-text); }
+.dbs-empty ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+</style>`;
+
+const dotClass = (e) => (e.engine === 'sqlite' ? 'lite' : e.engine === 'postgres' ? 'pg' : '');
+
 FilePilotAPI.registerPanel('databases', {
   title: 'Databases',
   icon: 'Database',
   async render(ctx) {
     const list = await entries();
     const servers = await FilePilotAPI.db.servers().catch(() => []);
-    const name = (id) => (servers.find((s) => s.id === id) || {}).name;
-    // Databases reached through a server open together, in that server's tab.
-    const groups = new Map();
-    for (const e of list) {
-      const k = e.via ? `server:${e.via}` : `db:${e.id}`;
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(e);
+    const serverOf = (id) => servers.find((s) => s.id === id) || null;
+    const here = ctx && ctx.connection && serverOf(ctx.connection.id) ? ctx.connection : null;
+    const top = `<div class="dbs-top">${btn('add', `${icon('Plus')} Add a database`, 'class="primary"')}${btn('pick-sqlite', icon('FileCode'), 'class="dbs-ib" aria-label="Open a SQLite file" data-tip="Open a SQLite file"')}</div>`;
+
+    // A form instead of the list: add one, or change a saved one.
+    if (editing) {
+      const e = editing === 'new' ? null : list.find((x) => x.id === editing);
+      return `${SIDE_STYLE}<div class="dbs">${notice(sideNote)}${await entryForm(e, adding && adding.via)}</div>`;
     }
-    const forget = (e) => btn(`forget:${e.id}`, icon('Trash2'), `class="fp-btn" title="Remove ${esc(e.name)} from the list" aria-label="Remove ${esc(e.name)}" data-confirm="Remove ${esc(e.name)} from Database explorer? The database itself stays as it is." data-confirm-label="Remove" style="height:26px;padding:0 6px;border:0;background:transparent"`);
-    const rows = [...groups.entries()]
-      .map(([k, es]) => {
-        const e = es[0];
-        if (k.startsWith('server:'))
-          return `<li style="flex-direction:column;align-items:stretch;padding:0"><button class="fp-item" data-action="open:${esc(e.id)}" title="Open">${icon('Server')}<span class="fp-item-main"><span class="fp-item-title">${esc(name(e.via) || 'A saved server')}</span><span class="fp-item-sub">${plural(es.length, 'database')} · through SSH</span></span></button>
-            ${es.map((x) => `<div style="display:flex;align-items:center;gap:6px;padding:0 8px 4px 40px;font-size:12px"><span class="fp-mono fp-truncate" style="flex:1">${esc(x.database || x.name)}</span><span class="fp-muted" style="font-size:11px">${esc(engineLabel(x))}</span>${forget(x)}</div>`).join('')}</li>`;
-        return `<li style="padding:0 8px 0 0"><button class="fp-item" data-action="open:${esc(e.id)}" title="Open">${icon(e.engine === 'sqlite' ? 'FileCode' : 'Database')}<span class="fp-item-main"><span class="fp-item-title">${esc(e.name)}</span><span class="fp-item-sub">${esc(entryLabel(e))}${e.host ? ` · ${esc(e.host)}` : ''}</span></span></button>${forget(e)}</li>`;
-      })
-      .join('');
-    const server = ctx && ctx.connection;
-    return `<div class="fp-stack">
-      ${notice(sideNote)}
-      <div class="fp-row">${btn('add', `${icon('Plus')} Add a database`, 'class="primary"')}${btn('pick-sqlite', `${icon('FileCode')} Open a SQLite file`)}</div>
-      ${adding ? await entryForm(null) : ''}
-      ${list.length ? `<ul class="fp-list">${rows}</ul>` : `<div class="fp-empty">No databases yet.<br>Add one, or right-click a site's <span class="fp-mono">wp-config.php</span> or <span class="fp-mono">.env</span> and choose <b>Open this site's database</b>.</div>`}
-      ${server ? `<p class="fp-hint">${icon('Server')} ${esc(server.name)} is open: right-click its site's settings file (wp-config.php, .env) to open the database it names, or ${btn('add-here', 'add one through it')}.</p>` : ''}
-    </div>`;
+
+    const row = (e) => {
+      const info = opened.get(e.id) ? opened.get(e.id).info : null;
+      const sub = e.engine === 'sqlite' ? (e.connection ? `on ${(serverOf(e.connection) || {}).name || 'a server'}` : String(e.file || '').replace(/[\\/][^\\/]*$/, '')) : `${info ? info.server : engineLabel(e)}${e.via ? '' : e.host ? ` · ${e.host}` : ''}`;
+      const title = e.engine === 'sqlite' ? String(e.file || e.name).split(/[\\/]/).pop() : e.database || e.name;
+      return `<div class="dbs-row">${btn(`open:${e.id}`, `<span class="dbs-dot ${dotClass(e)}"></span><span class="dbs-name"><b>${esc(title)}</b><small>${esc(sub)}</small></span>${e.readOnly ? icon('Lock') : ''}`, `class="dbs-open" title="Open ${esc(e.name)}"`)}
+        ${e.engine === 'sqlite' ? '' : btn(`edit:${e.id}`, icon('Settings2'), `class="dbs-ib" aria-label="Settings of ${esc(e.name)}" data-tip="Settings"`)}
+        ${btn(`forget:${e.id}`, icon('Trash2'), `class="dbs-ib bad" aria-label="Remove ${esc(e.name)}" data-tip="Remove from the list" data-confirm="Remove ${esc(e.name)} from Database explorer? The database itself stays as it is." data-confirm-label="Remove"`)}</div>`;
+    };
+    const group = (key, head, es) => `<div class="dbs-group">${head}${es.map(row).join('')}</div>`;
+
+    // Saved: each server with its databases, then those reached directly, then SQLite files.
+    const byServer = new Map();
+    for (const e of list.filter((x) => x.via)) byServer.set(e.via, [...(byServer.get(e.via) || []), e]);
+    const groups = [];
+    const serverGroup = (via, es) => {
+      const s = serverOf(via);
+      return group(via, btn(`open-server:${via}`, `${icon('Server')}<span><b>${esc(s ? s.name : 'A saved server')}</b><small>${plural(es.length, 'database')} · through SSH</small></span>${s && s.production ? '<span class="fp-badge warn">prod</span>' : ''}${icon('ArrowUpRight')}`, `class="dbs-gh" title="Open its databases in a tab"`), es);
+    };
+    for (const [via, es] of byServer) if (!here || via !== here.id) groups.push(serverGroup(via, es));
+    const direct = list.filter((x) => !x.via && x.engine !== 'sqlite');
+    if (direct.length) groups.push(group('direct', `<div class="dbs-gh">${icon('Globe')}<span><b>Reached directly</b><small>From this computer</small></span></div>`, direct));
+    const lite = list.filter((x) => x.engine === 'sqlite');
+    if (lite.length) groups.push(group('sqlite', `<div class="dbs-gh">${icon('FileCode')}<span><b>SQLite files</b><small>${plural(lite.length, 'file')}</small></span></div>`, lite));
+
+    // The server in front: one clear next step for it.
+    let hereCard = '';
+    if (here) {
+      const mine = byServer.get(here.id) || [];
+      const found = sideFound && sideFound.server === here.id ? sideFound.items : null;
+      const foundList = found === null ? '' : found.length ? `<div class="dbs-found">${found.map((f, i) => `<div><span><b>${esc(f.found.database)}</b><small>${esc(f.found.kind)} · ${esc(f.path.replace(/^\/home\/[^/]+\//, '~/'))}</small></span>${btn(`found-open:${i}`, 'Open')}</div>`).join('')}</div>` : '<p>No other sites’ settings files with a database (wp-config.php, .env, configuration.php) in its home folder.</p>';
+      const headInner = `${icon('Server')}<b>${esc(here.name)}</b>${here.production ? '<span class="fp-badge warn">prod</span>' : ''}`;
+      hereCard = `<div class="dbs-cap">This server</div><div class="dbs-here">${mine.length ? btn(`open-server:${here.id}`, `${headInner}<small>${plural(mine.length, 'database')}</small>${icon('ArrowUpRight')}`, 'class="dbs-here-h dbs-here-open" title="Open its databases in a tab"') : `<div class="dbs-here-h">${headInner}</div>`}
+        ${mine.length ? `<div class="dbs-group">${mine.map(row).join('')}</div>` : '<p>Its sites’ databases open through its SSH connection: nothing to set up on the server.</p>'}
+        ${btn('scan-here', `${icon('Search')} ${mine.length ? 'Find more sites’ databases' : 'Find its sites’ databases'}`, mine.length ? '' : 'class="primary"')}
+        ${foundList}
+        ${btn('add-here', 'Add one by hand', 'class="dbx-ghost"')}</div>`;
+    }
+
+    const empty = `<div class="dbs-empty"><b>No databases yet</b><ol>
+      <li>Right-click a site’s <span class="fp-mono">wp-config.php</span> or <span class="fp-mono">.env</span> → <b>Open this site’s database</b>.</li>
+      <li>Or <b>Add a database</b> by hand: through a saved SSH server, or directly.</li>
+      <li>Or open a <b>SQLite file</b> on this computer.</li></ol></div>`;
+
+    return `${SIDE_STYLE}<div class="dbs">${notice(sideNote)}${top}${hereCard}
+      ${groups.length ? `<div class="dbs-cap">${here ? 'Other saved' : 'Saved'} <span>${list.filter((x) => !here || x.via !== here.id).length}</span></div>${groups.join('')}` : list.length || here ? '' : empty}</div>`;
   },
   async onAction(action, values, ctx) {
     sideNote = null;
+    const i = action.indexOf(':');
+    const verb = i < 0 ? action : action.slice(0, i);
+    const arg = i < 0 ? '' : action.slice(i + 1);
     try {
-      if (action === 'add') adding = {};
-      else if (action === 'add-here') adding = { via: ctx && ctx.connection ? ctx.connection.id : null, host: '127.0.0.1' };
-      else if (action === 'add-cancel') adding = null;
-      else if (action === 'add-save') {
+      if (verb === 'add') ((editing = 'new'), (adding = {}));
+      else if (verb === 'add-here') ((editing = 'new'), (adding = { via: ctx && ctx.connection ? ctx.connection.id : null, host: '127.0.0.1' }));
+      else if (verb === 'add-cancel' || verb === 'edit-cancel-entry') ((editing = null), (adding = null));
+      else if (verb === 'add-save') {
         const f = readForm(values);
         if (!f.name) f.name = f.database || f.host || 'Database';
         if (!f.via && !f.host) throw new Error('Give the address of the database server, or reach it through a saved server');
         const e = await addEntry(f, String(values.password || ''));
+        editing = null;
         adding = null;
         opened.delete(e.id);
         await openTab(ctx, e);
-      } else if (action === 'pick-sqlite') {
+      } else if (verb === 'edit') {
+        editing = arg;
+        adding = null;
+      } else if (verb === 'save-entry') {
+        const e = (await entries()).find((x) => x.id === editing);
+        if (!e) throw new Error('That database is not saved anymore');
+        const f = readForm(values);
+        if (!f.via && !f.host) throw new Error('Give the address of the database server, or reach it through a saved server');
+        Object.assign(e, f, { name: f.name || e.name });
+        // An empty password keeps the saved one.
+        if (String(values.password || '')) await FilePilotAPI.saveSecret(`pw-${e.id}`, String(values.password));
+        await store();
+        const o = opened.get(e.id);
+        opened.delete(e.id);
+        if (o) await FilePilotAPI.db.close(o.handle).catch(() => {});
+        for (const w of workspaces.values()) w.nodes = null;
+        editing = null;
+        sideNote = { kind: 'ok', text: `Saved the settings of ${e.name}.` };
+      } else if (verb === 'pick-sqlite') {
         const file = await FilePilotAPI.db.pickFile();
         if (!file) return false;
         const e = await addEntry({ name: file.path.split(/[\\/]/).pop(), engine: 'sqlite', file: file.path, connection: null });
         await openTab(ctx, e);
-      } else if (action.startsWith('open:')) {
-        const e = (await entries()).find((x) => x.id === action.slice(5));
+      } else if (verb === 'open') {
+        const e = (await entries()).find((x) => x.id === arg);
+        if (e) await openTab(ctx, e, true);
+      } else if (verb === 'open-server') {
+        const e = (await entries()).find((x) => x.via === arg);
         if (e) await openTab(ctx, e);
-      } else if (action.startsWith('forget:')) {
-        const e = (await entries()).find((x) => x.id === action.slice(7));
+      } else if (verb === 'scan-here') {
+        const server = ctx && ctx.connection && ctx.connection.id;
+        if (!server) throw new Error('Open an SSH server first');
+        const items = await findSiteDbs(server);
+        sideFound = { server, items };
+      } else if (verb === 'found-open') {
+        const f = sideFound && sideFound.items[Number(arg)];
+        if (!f) return true;
+        const e = await saveFound(sideFound.server, f);
+        sideFound.items = sideFound.items.filter((x) => x !== f);
+        for (const w of workspaces.values()) w.nodes = null;
+        await openTab(ctx, e, true);
+      } else if (verb === 'forget') {
+        const e = (await entries()).find((x) => x.id === arg);
         if (e) {
           await removeEntry(e.id);
           if (e.engine === 'sqlite') await FilePilotAPI.db.forgetFile({ connection: e.connection || null, path: e.file }).catch(() => {});
@@ -3007,9 +3260,11 @@ FilePilotAPI.registerPanel('databases', {
 });
 
 /** A database's tab: all the databases of its server together, or this one alone. */
-async function openTab(ctx, e) {
+async function openTab(ctx, e, focus = false) {
   if (!ctx || typeof ctx.openTab !== 'function') throw new Error('Open it from the Databases panel');
-  await ctx.openTab('browser', tabFor(e, await serverName(e.via)));
+  const t = tabFor(e, await serverName(e.via));
+  if (focus) wsOf(wsKey(t.state)).focus = e.id;
+  await ctx.openTab('browser', t);
 }
 
 function tabFor(e, server) {
