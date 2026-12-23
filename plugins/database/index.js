@@ -492,6 +492,40 @@ function wsOf(key) {
   return workspaces.get(key);
 }
 
+/** The tabs a workspace had open, kept for next time (tables by name, queries with their SQL). */
+async function saveWs(key, ws) {
+  const tabs = ws.tabs
+    .filter((t) => t.kind === 'table' || t.kind === 'query')
+    .map((t) => (t.kind === 'table' ? { kind: 'table', node: t.node, name: t.table.name } : { kind: 'query', node: t.node, label: t.label, sql: String(t.sql || '').slice(0, 20000) }));
+  await FilePilotAPI.saveSetting(`ws:${key}`, JSON.stringify({ tabs, active: ws.active, seq: ws.seq, history: (ws.history || []).slice(0, HISTORY) })).catch(() => {});
+}
+
+async function restoreWs(key, ws) {
+  ws.restored = true;
+  let saved;
+  try {
+    saved = JSON.parse((await FilePilotAPI.getSetting(`ws:${key}`)) || 'null');
+  } catch {
+    saved = null;
+  }
+  if (!saved || !Array.isArray(saved.tabs)) return;
+  ws.seq = Number(saved.seq) || 0;
+  ws.history = Array.isArray(saved.history) ? saved.history.map(String) : [];
+  for (const t of saved.tabs) {
+    const n = nodeOf(ws, t.node);
+    if (!n || n.error) continue;
+    if (t.kind === 'table') {
+      const found = (await nodeTables(ws, n)).find((x) => x.name === t.name);
+      if (found && !ws.tabs.some((x) => x.id === `${n.key}#${found.name}`)) ws.tabs.push({ id: `${n.key}#${found.name}`, kind: 'table', node: n.key, table: found, page: 0, size: 100, sort: null, search: '', filters: [], view: 'data', loads: 0, preview: null, filterOpen: false });
+    } else if (t.kind === 'query') {
+      const id = `q${ws.tabs.length + 1}-${Math.random().toString(36).slice(2, 6)}`;
+      ws.tabs.push({ id, kind: 'query', label: String(t.label || 'Query'), node: n.key, sql: String(t.sql || ''), results: null, messages: [], resultIdx: 0, ran: 0, pending: null, sort: {} });
+    }
+  }
+  const active = saved.active && ws.tabs.find((x) => x.id === saved.active);
+  ws.active = active ? active.id : (ws.tabs[0] || {}).id || null;
+}
+
 /** The databases (MySQL), schemas (PostgreSQL) or file (SQLite) each saved database shows. */
 async function loadNodes(ws, list) {
   const nodes = [];
@@ -652,7 +686,7 @@ async function runTogether(e, stmts) {
 
 const STYLE = `<style>
 .dbx { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--fp-bg); }
-.dbx-side { width: 272px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--fp-sunken); border-right: 1px solid var(--fp-border); }
+.dbx-side { width: 300px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--fp-sunken); border-right: 1px solid var(--fp-border); }
 .dbx-head { display: flex; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--fp-border); }
 .dbx-badge { width: 32px; height: 32px; border-radius: 8px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px;
   background: color-mix(in srgb, var(--fp-brand) 14%, transparent); color: var(--fp-brand); }
@@ -661,21 +695,23 @@ const STYLE = `<style>
 .dbx-head-text span { font-size: 11px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dbx-find { display: flex; gap: 6px; padding: 10px 12px 6px; }
 .dbx-find input { flex: 1; min-width: 0; }
-.dbx-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 1px; }
+.dbx-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 12px; display: flex; flex-direction: column; gap: 1px; }
+.dbx-tree > * { flex-shrink: 0; }
 .dbx-cap { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fp-muted); padding: 8px 6px 4px; }
 .dbx-tree button { justify-content: flex-start; width: 100%; border: 0; background: transparent; font-weight: 400; text-align: left; }
 .dbx-tree button:hover { background: var(--fp-hover); }
-.dbx-db { height: 34px; padding: 0 8px; gap: 8px; border-radius: 8px; font-weight: 600 !important; }
+.dbx-db { height: 36px; padding: 0 8px; gap: 8px; border-radius: 8px; font-weight: 600 !important; font-size: 13px; }
 .dbx-db.cur { background: var(--fp-card) !important; box-shadow: inset 0 0 0 1px var(--fp-border); }
 .dbx-chev { width: 12px; color: var(--fp-muted); font-size: 10px; flex: none; }
 .dbx-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fp-border-2); flex: none; }
 .dbx-db.cur .dbx-dot { background: var(--fp-brand); }
 .dbx-db.err .dbx-dot { background: var(--fp-error); }
-.dbx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'Fira Code', ui-monospace, monospace; font-variant-ligatures: none; font-size: 12px; }
+.dbx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .dbx-count { color: var(--fp-muted); font-size: 11px; font-weight: 400; flex: none; }
-.dbx-t { height: 28px; padding: 0 10px 0 30px; gap: 8px; border-radius: 6px; }
+.dbx-t { height: 30px; padding: 0 10px 0 28px; gap: 8px; border-radius: 6px; font-size: 13px; color: var(--fp-text) !important; }
+.dbx-t .dbx-ti { width: 14px; flex: none; color: var(--fp-muted); font-size: 11px; text-align: center; }
 .dbx-t.on { background: var(--fp-selected) !important; font-weight: 600; }
-.dbx-t span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-t span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dbx-num { color: var(--fp-muted); font-size: 11px; font-family: 'Fira Code', ui-monospace, monospace; }
 .dbx-err { margin: 2px 8px 6px 30px; font-size: 11.5px; color: var(--fp-error); }
 .dbx-found { display: flex; align-items: center; gap: 8px; margin: 2px 0; padding: 6px 8px; border: 1px dashed var(--fp-border-2); border-radius: 8px; }
@@ -687,14 +723,19 @@ const STYLE = `<style>
 .dbx-foot button, .dbx-ghost { height: 26px; padding: 0 8px; border: 0; background: transparent; color: var(--fp-text-2); font-size: 11.5px; }
 .dbx-foot button:hover, .dbx-ghost:hover { background: var(--fp-hover); color: var(--fp-text); }
 .dbx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.dbx-tabs { display: flex; align-items: flex-end; gap: 4px; height: 40px; padding: 0 10px; background: var(--fp-tabbar); border-bottom: 1px solid var(--fp-border); flex: none; overflow-x: auto; }
-.dbx-tab { display: flex; align-items: center; gap: 2px; height: 33px; padding: 0 4px 0 12px; margin-bottom: -1px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--fp-text-2); flex: none; max-width: 260px; }
-.dbx-tab.on { background: var(--fp-bg); border-color: var(--fp-border); color: var(--fp-text); }
+.dbx-tabs { position: relative; display: flex; align-items: flex-end; gap: 2px; height: 40px; padding: 0 10px; background: var(--fp-tabbar); flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.dbx-tabs::-webkit-scrollbar { display: none; }
+/* The line under the tabs; the tab in front covers it and runs into its panel. */
+.dbx-tabs::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--fp-border); min-width: 100%; }
+.dbx-tab { position: relative; z-index: 1; display: flex; align-items: center; gap: 2px; height: 33px; padding: 0 4px 0 12px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--fp-text-2); flex: none; max-width: 260px; }
+.dbx-tab:hover:not(.on) { background: color-mix(in srgb, var(--fp-hover) 70%, transparent); }
+.dbx-tab.on { background: var(--fp-bg); border-color: var(--fp-border); color: var(--fp-text); height: 34px; box-shadow: 0 1px 0 var(--fp-bg); }
+.dbx-tab.on::before { content: ''; position: absolute; left: 0; right: 0; top: -1px; height: 2px; border-radius: 10px 10px 0 0; background: var(--fp-brand); }
 .dbx-tab button { border: 0; background: transparent; height: 26px; padding: 0 4px; color: inherit; font-weight: 500; min-width: 0; }
 .dbx-tab.on button { font-weight: 600; }
 .dbx-tab button:first-child span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dbx-tab .dbx-x { width: 20px; padding: 0; color: var(--fp-muted); }
-.dbx-plus { height: 30px; width: 30px; margin-bottom: 2px; padding: 0; border: 0; background: transparent; color: var(--fp-text-2); font-size: 16px; }
+.dbx-plus { position: relative; z-index: 1; height: 30px; width: 30px; margin-bottom: 2px; padding: 0; border: 0; background: transparent; color: var(--fp-text-2); font-size: 16px; }
 .dbx-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--fp-border); flex-wrap: wrap; flex: none; }
 .dbx-bar h2 { font-size: 14px; margin: 0; }
 .dbx-seg { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--fp-sunken); border: 1px solid var(--fp-border); }
@@ -719,6 +760,22 @@ details.dbx-menu > div { position: absolute; right: 0; top: 34px; z-index: 20; m
 details.dbx-menu > div button { justify-content: flex-start; border: 0; background: transparent; font-weight: 400; height: 30px; }
 details.dbx-menu > div button:hover { background: var(--fp-hover); }
 .dbx-note { margin: 8px 12px 0; }
+.dbx-over { flex: 1; min-height: 0; overflow: auto; padding: 24px 28px; display: flex; flex-direction: column; gap: 18px; }
+.dbx-over h2 { margin: 0; font-size: 20px; }
+.dbx-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.dbx-stat { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--fp-border); background: var(--fp-card); display: flex; flex-direction: column; gap: 2px; }
+.dbx-stat b { font-size: 18px; }
+.dbx-stat span { font-size: 11.5px; color: var(--fp-muted); }
+.dbx-actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.dbx-actions button { height: auto; min-height: 64px; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 10px 14px; text-align: left; border-radius: 12px; }
+.dbx-actions button small { font-weight: 400; color: var(--fp-muted); font-size: 11.5px; }
+.dbx-bars { display: flex; flex-direction: column; gap: 6px; }
+.dbx-barrow { display: grid; grid-template-columns: minmax(160px, 240px) 1fr 70px; align-items: center; gap: 10px; font-size: 12.5px; }
+.dbx-barrow button { justify-content: flex-start; height: 26px; border: 0; background: transparent; padding: 0 6px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-barrow button:hover { background: var(--fp-hover); }
+.dbx-track { height: 8px; border-radius: 4px; background: var(--fp-sunken); overflow: hidden; }
+.dbx-track i { display: block; height: 8px; border-radius: 4px; background: var(--fp-brand); }
+.dbx-barrow span:last-child { text-align: right; color: var(--fp-muted); font-family: 'Fira Code', ui-monospace, monospace; font-size: 11.5px; }
 </style>`;
 
 const btn = (action, label, extra = '') => `<button data-action="${esc(action)}" ${extra}>${label}</button>`;
@@ -754,6 +811,7 @@ async function renderBrowser(ctx) {
   const serverLabel = server ? await serverName(server) : list[0] ? list[0].name : 'Database';
   if (!list.length && !server) return `${STYLE}<div class="fp-fill"><div class="dbx-empty"><b>This database is no longer saved</b><span>Open it again from the Databases panel.</span></div></div>`;
   if (ws.nodes === null) await loadNodes(ws, list);
+  if (!ws.restored) await restoreWs(key, ws);
   const first = (ws.nodes || []).find((n) => !n.error);
   const info = first && opened.get(first.entry.id) ? opened.get(first.entry.id).info : null;
   const production = !!(info && info.production);
@@ -770,7 +828,7 @@ async function renderBrowser(ctx) {
     for (let i = 0; i < tbls.length; i++) {
       const t = tbls[i];
       const on = ws.active === `${n.key}#${t.name}`;
-      tree += `<button class="dbx-t${on ? ' on' : ''}" data-action="open:${esc(n.key)}#${i}" data-filter-item="tables" data-filter-text="${esc(`${n.label} ${t.name}`)}" title="${esc(`${n.label}.${t.name}`)}"><span>${t.type === 'view' ? '◫ ' : ''}${esc(prefix ? t.name.slice(prefix.length) : t.name)}</span><span class="dbx-num">${shortCount(t.rows)}</span></button>`;
+      tree += `<button class="dbx-t${on ? ' on' : ''}" data-action="open:${esc(n.key)}#${i}" data-filter-item="tables" data-filter-text="${esc(`${n.label} ${t.name}`)}" title="${esc(`${n.label}.${t.name}`)}"><span class="dbx-ti" aria-hidden="true">${t.type === 'view' ? '◫' : '▦'}</span><span>${esc(prefix ? t.name.slice(prefix.length) : t.name)}</span><span class="dbx-num">${shortCount(t.rows)}</span></button>`;
     }
   }
   let found = '';
@@ -803,7 +861,7 @@ async function renderBrowser(ctx) {
   let main = '';
   let grids = {};
   try {
-    if (!tab) main = `<div class="dbx-empty"><b>Nothing open</b><span>Choose a table on the left, or open an SQL tab.</span>${btn('new-query', '+ New SQL tab', 'class="primary"')}</div>`;
+    if (!tab) main = await drawOverview(ws, production);
     else if (tab.kind === 'table') ({ main, grids } = await drawTableTab(ws, tab, production));
     else if (tab.kind === 'query') ({ main, grids } = drawQueryTab(ws, tab, production));
     else if (tab.kind === 'replace') main = drawReplaceTab(ws, tab, production);
@@ -813,6 +871,38 @@ async function renderBrowser(ctx) {
   }
   const html = `${STYLE}<div class="fp-fill"><div class="dbx">${side}<div class="dbx-main"><div class="dbx-tabs" role="tablist" aria-label="Open tables and queries">${tabs}${btn('new-query', '+', 'class="dbx-plus" aria-label="New SQL tab" title="New SQL tab"')}</div>${ws.note ? `<div class="dbx-note">${notice(ws.note)}</div>` : ''}<div class="dbx-body">${main}</div></div></div></div>`;
   return { html, grids };
+}
+
+/** With no tab open: the database in front at a glance, and what to do with it. */
+async function drawOverview(ws, production) {
+  const n = nodeOf(ws, ws.current) || (ws.nodes || []).find((x) => !x.error);
+  if (!n) return `<div class="dbx-empty"><b>No database to show</b><span>Add one with + next to Databases.</span></div>`;
+  const list = await nodeTables(ws, n);
+  const info = opened.get(n.entry.id) ? opened.get(n.entry.id).info : null;
+  const rows = list.reduce((a, t) => a + (t.rows || 0), 0);
+  const bytes = list.reduce((a, t) => a + (t.size || 0), 0);
+  const prefix = prefixOf(list);
+  const big = [...list].filter((t) => t.type === 'table').sort((a, b) => (b.size || b.rows || 0) - (a.size || a.rows || 0)).slice(0, 8);
+  const top = Math.max(1, ...big.map((t) => t.size || t.rows || 0));
+  const stat = (v, l) => `<div class="dbx-stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
+  const act = (a, title, sub, extra = '') => btn(a, `<b>${title}</b><small>${sub}</small>`, extra);
+  return `<div class="dbx-over">
+    <div><div class="dbx-cap" style="padding:0">Database</div><h2>${esc(n.label)}</h2><span class="fp-muted">${esc(info ? info.server : engineLabel(n.entry))}${info && info.tunnel ? ' · through SSH' : ''}${production ? ' · production' : ''}${prefix ? ` · tables start with ${prefix}` : ''}</span></div>
+    <div class="dbx-stats">${stat(list.filter((t) => t.type === 'table').length.toLocaleString('en'), 'tables')}${list.some((t) => t.type === 'view') ? stat(list.filter((t) => t.type === 'view').length.toLocaleString('en'), 'views') : ''}${rows ? stat(`~${shortCount(rows)}`, 'rows') : ''}${bytes ? stat(size(bytes), 'on disk') : ''}</div>
+    <div class="dbx-actions">
+      ${act('new-query', `${icon('Code2')} New SQL tab`, 'Write and run SQL')}
+      ${act('tool:backup', `${icon('Archive')} Back up`, 'The whole database to a .sql.gz file')}
+      ${act('tool:import', `${icon('Upload')} Import`, 'Run a .sql or .sql.gz file', production ? 'data-confirm="This is a production server. Import a file into it?"' : '')}
+      ${act('tool:replace', `${icon('Replace')} Find and replace`, 'E.g. a site’s old address')}
+    </div>
+    ${big.length ? `<div class="dbx-cap" style="padding:0">Largest tables</div><div class="dbx-bars">${big
+      .map((t) => {
+        const i = list.indexOf(t);
+        const v = t.size || t.rows || 0;
+        return `<div class="dbx-barrow">${btn(`open:${n.key}#${i}`, esc(prefix ? t.name.slice(prefix.length) : t.name), `title="${esc(t.name)}"`)}<span class="dbx-track"><i style="width:${Math.max(2, Math.round((v / top) * 100))}%"></i></span><span>${t.size ? size(t.size) : shortCount(t.rows)}</span></div>`;
+      })
+      .join('')}</div>` : ''}
+  </div>`;
 }
 
 async function drawTableTab(ws, tab, production) {
@@ -854,8 +944,8 @@ async function drawTableTab(ws, tab, production) {
   tab.gridCols = gridCols.map((c) => c.name);
   const typeOf = (name) => (d.columns.find((c) => c.name === name) || {}).type;
   const from = tab.page * tab.size + 1;
-  const pager = `<div class="dbx-bar" style="border-bottom:0;border-top:1px solid var(--fp-border);padding:6px 12px"><span class="fp-muted">${rows.rows.length ? `Rows ${from.toLocaleString('en')}–${(from + rows.rows.length - 1).toLocaleString('en')}${tab.table.rows !== null && !tab.search && !tab.filters.length ? ` of ~${Number(tab.table.rows).toLocaleString('en')}` : ''}` : ''}${!editable && isTable ? ' · no primary key: change rows with SQL' : !isTable ? ' · a view: read only' : ''}</span><span style="flex:1"></span>
-    <select name="size" data-action="size" style="width:auto" aria-label="Rows a page">${PAGE_SIZES.map((x) => `<option value="${x}" ${x === tab.size ? 'selected' : ''}>${x} a page</option>`).join('')}</select>${btn('page:prev', '‹', `aria-label="Earlier rows" ${tab.page === 0 ? 'disabled' : ''}`)}${btn('page:next', '›', `aria-label="Later rows" ${rows.more ? '' : 'disabled'}`)}</div>`;
+  const total = tab.table.rows !== null && !tab.search && !tab.filters.length ? ` of ~${Number(tab.table.rows).toLocaleString('en')}` : '';
+  const pager = { text: rows.rows.length ? `Rows ${from.toLocaleString('en')}–${(from + rows.rows.length - 1).toLocaleString('en')}${total}` : '', prev: tab.page > 0, next: rows.more, size: tab.size, sizes: PAGE_SIZES };
   const grid = {
     columns: gridCols.map((c) => {
       const type = typeOf(c.name) || c.type;
@@ -872,9 +962,10 @@ async function drawTableTab(ws, tab, production) {
     preview: tab.preview,
     confirmSave: production ? `${tab.table.name} is on a production server. Save the changes?` : null,
     filterable: true,
-    status: `${tab.table.rows !== null ? `~${Number(tab.table.rows).toLocaleString('en')} rows · ` : ''}${engineLabel(e)}`,
+    status: !editable && isTable ? 'No primary key: change rows with SQL' : !isTable ? 'A view: read only' : engineLabel(e),
+    pager,
   };
-  return { main: `${head}${filterRow}<fp-grid data-grid="rows"></fp-grid>${pager}`, grids: { rows: grid } };
+  return { main: `${head}${filterRow}<fp-grid data-grid="rows"></fp-grid>`, grids: { rows: grid } };
 }
 
 function drawQueryTab(ws, tab, production) {
@@ -897,7 +988,7 @@ function drawQueryTab(ws, tab, production) {
   } else out = `<div class="dbx-empty"><span>Write SQL above and press Run (Ctrl+Enter).</span></div>`;
   const pending = tab.pending ? `<div class="dbx-note">${'<div class="fp-notice warn"><span>This SQL changes data on a production server.</span>' + btn('run-anyway', 'Run it on production', 'class="danger"') + '</div>'}</div>` : '';
   return {
-    main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary"')}<span class="fp-muted" style="font-size:11.5px">Ctrl+Enter</span>${pick}<span style="flex:1"></span>${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}${segs}${results.length ? btn('export-result', 'Export CSV') : ''}</div>
+    main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary"')}<span class="fp-muted" style="font-size:11.5px">Ctrl+Enter</span>${pick}${(ws.history || []).length ? `<details class="dbx-menu"><summary>Recent</summary><div style="left:0;right:auto;width:440px">${ws.history.map((h, k) => btn(`history:${k}`, esc(h.replace(/\s+/g, ' ').slice(0, 90)), 'class="fp-mono" style="font-size:11.5px"')).join('')}</div></details>` : ''}<span style="flex:1"></span>${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}${segs}${results.length ? btn('export-result', 'Export CSV') : ''}</div>
       <textarea class="dbx-sql" name="sql" data-submit="run" spellcheck="false" aria-label="SQL" placeholder="SELECT * FROM … LIMIT 100">${esc(tab.sql)}</textarea>${pending}${out}`,
     grids,
   };
@@ -1117,6 +1208,7 @@ FilePilotAPI.registerPanel('browser', {
             tab.loads += 1;
           }
           break;
+        case 'grid-size':
         case 'size':
           if (tab) {
             tab.size = PAGE_SIZES.includes(Number(values.size)) ? Number(values.size) : 100;
@@ -1124,9 +1216,10 @@ FilePilotAPI.registerPanel('browser', {
             tab.loads += 1;
           }
           break;
+        case 'grid-page':
         case 'page':
           if (tab) {
-            tab.page = arg === 'prev' ? Math.max(0, tab.page - 1) : tab.page + 1;
+            tab.page = (arg || values.dir) === 'prev' ? Math.max(0, tab.page - 1) : tab.page + 1;
             tab.loads += 1;
           }
           break;
@@ -1188,11 +1281,12 @@ FilePilotAPI.registerPanel('browser', {
           }
           tab.pending = null;
           const engine = engineOf(n.entry);
-          if (engine === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
-          if (engine === 'postgres' && n.where) await q(n.entry, `SET search_path TO ${qi('postgres', n.where)}, public`);
+          // In the same call as the SQL: a new connection (after an idle one was closed) gets it too.
+          const pre = engine === 'mysql' && n.where ? `USE ${qi('mysql', n.where)};\n` : engine === 'postgres' && n.where ? `SET search_path TO ${qi('postgres', n.where)}, public;\n` : '';
+          ws.history = [sql, ...(ws.history || []).filter((h) => h !== sql)].slice(0, HISTORY);
           const t0 = Date.now();
           try {
-            const res = await q(n.entry, sql, null, SQL_ROWS);
+            const res = (await q(n.entry, pre + sql, null, SQL_ROWS)).slice(pre ? 1 : 0);
             tab.results = res.filter((r) => r.columns.length);
             tab.messages = res.map((r, k) => ({ text: r.columns.length ? `Statement ${k + 1}: ${plural(r.rowCount, 'row')}` : `Statement ${k + 1}: ${plural(r.rowsAffected, 'row')} changed${r.lastInsertId ? `, new id ${r.lastInsertId}` : ''}` }));
             tab.resultIdx = tab.results.length ? 0 : 0;
@@ -1211,6 +1305,9 @@ FilePilotAPI.registerPanel('browser', {
           tab.ran = (tab.ran || 0) + 1;
           break;
         }
+        case 'history':
+          if (tab && tab.kind === 'query') tab.sql = (ws.history || [])[Number(arg)] || tab.sql;
+          break;
         case 'result':
           if (tab && tab.kind === 'query') tab.resultIdx = Number(arg);
           break;
@@ -1301,6 +1398,7 @@ FilePilotAPI.registerPanel('browser', {
     } catch (err) {
       say('error', err.message || String(err));
     }
+    await saveWs(wsKey(state), ws);
     return true;
   },
 });

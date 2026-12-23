@@ -30,6 +30,9 @@ A server's databases open together in one tab, laid out like a database app:
   right-click to set NULL, show only rows like this, add, duplicate or delete rows. Changes wait,
   marked, until **Save**; **Show SQL** says exactly what will run, and they are saved together
   (all, or none). The bottom panel shows the selected cell's whole value.
+- **Zoom** in and out as in Excel: Ctrl + mouse wheel, Ctrl +/−, or the zoom in the status line.
+- With no tab open, the database's **overview**: tables, rows, size, the largest tables, quick actions.
+  Open tabs and recent queries come back next time.
 - Sort by a column, search every column, add filters (is, contains, is NULL, or your own SQL),
   page through 50 to 500 rows at a time; **Structure** shows columns, keys, indexes and how the
   table is made.

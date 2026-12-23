@@ -191,8 +191,11 @@ test('SQL tabs: results in a grid, messages, production asks twice', async () =>
     dir,
     connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }],
     database: {
+      // The SQL tab sends USE <database>; first, in the same call.
       query: (sql) =>
-        sql === 'SELECT 1 AS one; UPDATE t SET a = 1'
+        sql === 'USE `dev`;\nSELECT 1 AS one; UPDATE t SET a = 1'
+          ? [{ columns: [], rows: [] }, { columns: [{ name: 'one', type: 'BIGINT' }], rows: [[1]] }, { columns: [], rows: [], rowsAffected: 4 }]
+          : sql === 'SELECT 1 AS one; UPDATE t SET a = 1'
           ? [{ columns: [{ name: 'one', type: 'BIGINT' }], rows: [[1]] }, { columns: [], rows: [], rowsAffected: 4 }]
           : sql === 'SHOW DATABASES'
             ? { columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['dev']] }
@@ -211,6 +214,16 @@ test('SQL tabs: results in a grid, messages, production asks twice', async () =>
   assert.deepEqual(plain(P.record.grids.result.rows), [[1]]);
   const msgs = (await P.panelAction('browser', 'result:1', {}, place)).html;
   assert.match(msgs, /Statement 2: 4 rows changed/);
+  assert.match(msgs, /Recent/);
+
+  // The open tabs come back next time (another FilePilot run).
+  const saved = JSON.parse(P.record.settings[`ws:server:p1`]);
+  assert.equal(saved.tabs[0].kind, 'query');
+  assert.equal(saved.tabs[0].sql, 'SELECT 1 AS one; UPDATE t SET a = 1');
+  const P2 = await loadPlugin({ dir, settings: P.record.settings, secrets: P.record.secrets, connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }], database: { query: () => ({ columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['dev']] }) } });
+  const again = await P2.renderPanel('browser', place);
+  assert.match(again, /data-action="tab:q/);
+  assert.match(again, /SELECT 1 AS one; UPDATE t SET a = 1/);
 });
 
 test('SQLite files: only those given or chosen; workflow blocks back up and run SQL', async () => {
