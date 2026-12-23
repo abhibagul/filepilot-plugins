@@ -690,8 +690,10 @@ function changeStatements(engine, tab, d, changes) {
     const given = Object.fromEntries(sets);
     const key = d.pk.length && d.pk.every((k) => given[k] !== undefined && given[k] !== null) ? Object.fromEntries(d.pk.map((k) => [k, given[k]])) : null;
     const undo = { kind: 'insert', key, auto: !key && d.pk.length === 1 ? d.pk[0] : null, summary: 'Added a row' };
-    if (sets.length) out.push({ sql: `INSERT INTO ${ref} (${sets.map(([n]) => qi(engine, n)).join(', ')}) VALUES (${sets.map(() => '?').join(', ')})`, params: sets.map(([, v]) => v), undo });
-    else out.push({ sql: engine === 'mysql' ? `INSERT INTO ${ref} () VALUES ()` : `INSERT INTO ${ref} DEFAULT VALUES`, params: [], undo });
+    // PostgreSQL gives no last id: the new key is asked for, to undo the row later.
+    const ret = engine === 'postgres' && undo.auto ? ` RETURNING ${qi(engine, undo.auto)}` : '';
+    if (sets.length) out.push({ sql: `INSERT INTO ${ref} (${sets.map(([n]) => qi(engine, n)).join(', ')}) VALUES (${sets.map(() => '?').join(', ')})${ret}`, params: sets.map(([, v]) => v), undo });
+    else out.push({ sql: engine === 'mysql' ? `INSERT INTO ${ref} () VALUES ()` : `INSERT INTO ${ref} DEFAULT VALUES${ret}`, params: [], undo });
   }
   for (const r of changes.deletes || []) {
     const row = shown.rows[r];
@@ -715,6 +717,9 @@ function keyOf(d, columns, row) {
 
 const keyText = (key) => Object.entries(key || {}).map(([k, v]) => `${k} ${v === null ? 'NULL' : v}`).join(', ') || 'a row';
 
+/** The rows a statement changed: as counted, or those it gave back (INSERT … RETURNING). */
+const rowsChanged = (r) => r.rowsAffected || (r.rows ? r.rows.length : 0);
+
 /** The saved statements as changes to undo later (newest first, the last CHANGES). */
 function rememberChanges(ws, tab, stmts, results) {
   const at = Math.floor(Date.now() / 1000);
@@ -723,12 +728,13 @@ function rememberChanges(ws, tab, stmts, results) {
   stmts.forEach((st, i) => {
     const u = st.undo;
     const r = results[i];
-    if (!u || (r && r.rowsAffected === 0)) return;
+    if (!u || (r && rowsChanged(r) === 0)) return;
     const ch = { at, node: tab.node, table: tab.table.name, ref, kind: u.kind, summary: u.summary };
     if (u.kind === 'update') Object.assign(ch, { key: u.key, before: u.before });
     else if (u.kind === 'delete') ch.row = u.row;
     else if (u.kind === 'insert') {
-      const key = u.key || (u.auto && r && r.lastInsertId ? { [u.auto]: r.lastInsertId } : null);
+      const newId = r && (r.lastInsertId || (r.rows && r.rows[0] && r.rows[0][0] !== null && r.rows[0][0] !== undefined ? r.rows[0][0] : null));
+      const key = u.key || (u.auto && newId ? { [u.auto]: newId } : null);
       if (!key) return;
       ch.key = key;
       ch.summary = `Added ${keyText(key)}`;
@@ -1352,7 +1358,7 @@ async function drawQueryTab(ws, tab, production) {
     ? `<span class="fp-badge warn" title="Changes wait for Commit">In a transaction</span>${btn('commit', 'Commit', 'class="primary"')}${btn('rollback', 'Roll back')}`
     : `<label class="fp-check" title="Changes wait for Commit or Roll back"><input type="checkbox" name="tx" data-action="tx" ${tab.tx ? 'checked' : ''}> Transaction</label>`;
   return {
-    main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary" title="Run all (Ctrl+Enter)"')}${btn('run-sel', 'Run selection', 'title="Run what is selected"')}${btn('explain', 'Explain', 'title="How the database will find the rows"')}${btn('format', 'Format', 'class="dbx-ghost" title="Lay the SQL out"')}${pick}${recent}${kept}<span style="flex:1"></span>${tx}${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}</div>
+    main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary" title="Run all (Ctrl+Enter)"')}${btn('stop', `${icon('Square')} Stop`, 'class="danger" data-while-busy title="Stop the query on the server"')}${btn('run-sel', 'Run selection', 'title="Run what is selected"')}${btn('explain', 'Explain', 'title="How the database will find the rows"')}${btn('format', 'Format', 'class="dbx-ghost" title="Lay the SQL out"')}${pick}${recent}${kept}<span style="flex:1"></span>${tx}${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}</div>
       <fp-code class="dbx-sql" name="sql" data-language="sql" data-submit="run" aria-label="SQL" data-resize="sql" data-resize-edge="bottom" data-resize-min="80" data-resize-max="900" data-resize-label="Height of the SQL editor">${esc(tab.sql)}</fp-code>${pending}${segs || results.length ? `<div class="dbx-bar dbx-resbar">${segs}<span style="flex:1"></span>${results.length ? btn('export-result', 'Export CSV') : ''}</div>` : ''}${out}`,
     grids,
     code: { sql: { language: 'sql', completions: words } },
@@ -1637,7 +1643,7 @@ FilePilotAPI.registerPanel('browser', {
           if (deletes >= 10) await backupFirst(ws, tab.node, `before deleting ${deletes} rows of ${tab.table.name}`, [tab.table.name]);
           const results = await runTogether(e, stmts);
           rememberChanges(ws, tab, stmts, results);
-          const missed = results.filter((r) => r && r.rowsAffected === 0).length;
+          const missed = results.filter((r) => r && rowsChanged(r) === 0).length;
           tab.preview = null;
           tab.loads += 1;
           say(missed ? 'warn' : 'ok', missed ? `Saved, but ${plural(missed, 'row')} had changed meanwhile and stayed as it was. The rows are read again.` : `Saved ${plural(stmts.length, 'change')}.`);
@@ -1691,6 +1697,8 @@ FilePilotAPI.registerPanel('browser', {
           if (opening) pre += engine === 'mysql' ? 'START TRANSACTION;\n' : 'BEGIN;\n';
           if (verb !== 'explain') ws.history = [sql, ...(ws.history || []).filter((h) => h !== sql)].slice(0, HISTORY);
           const t0 = Date.now();
+          // What runs now, for Stop (pressed while this waits: data-while-busy).
+          ws.running = { entry: n.entry.id, tab: tab.id };
           try {
             const skip = (pre.match(/;\n/g) || []).length;
             const res = (await q(n.entry, pre + sql, null, SQL_ROWS)).slice(skip);
@@ -1706,11 +1714,26 @@ FilePilotAPI.registerPanel('browser', {
             }
           } catch (err) {
             tab.results = [];
-            tab.messages = [{ text: err.message || String(err), bad: true }];
+            const stopped = /^Stopped/.test(String((err && err.message) || err));
+            tab.messages = stopped
+              ? [{ text: `Stopped after ${((Date.now() - t0) / 1000).toFixed(1)} s: the server cancelled the query.${tab.txOpen || (tab.tx && changesData(sql)) ? ' The transaction is still open: Commit or Roll back.' : changesData(sql) ? ' Rows it changed before stopping stay changed, unless it ran in a transaction.' : ''}` }]
+              : [{ text: err.message || String(err), bad: true }];
+            if (stopped) say('info', 'Stopped.');
             tab.timing = `${Date.now() - t0} ms`;
+          } finally {
+            ws.running = null;
           }
           tab.sort = {};
           tab.ran = (tab.ran || 0) + 1;
+          break;
+        }
+        case 'stop': {
+          // Comes while Run still waits: cancel what it waits for, on the server.
+          const r = ws.running;
+          const o = r && opened.get(r.entry);
+          if (!o) break;
+          const took = await FilePilotAPI.db.cancel(o.handle).catch(() => false);
+          if (!took) say('info', 'Asked to stop: it stops at the end of the statement running now.');
           break;
         }
         case 'history':

@@ -269,7 +269,9 @@ const FilePilotAPI = Object.freeze({
       },
       cancel: async (handle) => {
         dbHandle(handle);
-        return false;
+        // database.cancel(handle): the pretend server's answer (true: it took it).
+        (record.db.cancelled ||= []).push(handle);
+        return database.cancel ? !!(await database.cancel(handle)) : false;
       },
       close: async (handle) => {
         need('database', 'open databases');

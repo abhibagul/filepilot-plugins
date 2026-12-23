@@ -765,3 +765,169 @@ test('side panel: the server in front, its sites found and opened; settings of a
   assert.match(html, new RegExp(`class="dbx-db cur" data-action="node:${blog.id}\\|blog"`));
   assert.match(html, /<h2>blog<\/h2>/, 'its overview');
 });
+
+test('Stop: pressed while a query runs, the server cancels it and the tab says so', async () => {
+  let stop = null;
+  const { P, act } = await devServer({ shop: WP }, (sql) => {
+    if (/SLEEP/.test(sql)) return new Promise((_, reject) => (stop = () => reject(new Error('Stopped'))));
+    return undefined;
+  }, { cancel: () => (stop ? (stop(), true) : false) });
+  let html = await act('new-query');
+  // Beside Run, shown by FilePilot only while something runs.
+  assert.match(html, /<button data-action="stop" class="danger" data-while-busy/);
+  const running = act('run', { sql: 'SELECT SLEEP(600)' });
+  await new Promise((r) => setTimeout(r, 10));
+  await act('stop');
+  html = await running;
+  assert.equal(P.record.db.cancelled.length, 1);
+  assert.match(html, /Stopped after \d+\.\d s: the server cancelled the query\./);
+  assert.ok(!/class="bad"/.test(html), 'not shown as an error');
+  // Nothing runs now: Stop does nothing.
+  await act('stop');
+  assert.equal(P.record.db.cancelled.length, 1);
+});
+
+/**
+ * A real PostgreSQL (17, PGlite: PostgreSQL compiled to WebAssembly) answering the
+ * plugin as FilePilot does: ? written in as literals, the statements run in turn,
+ * values as the app gives them. Runs when PGlite can be loaded: FP_PGLITE=<path to
+ * @electric-sql/pglite/dist/index.js>, or the package installed; skipped otherwise.
+ */
+async function loadPglite() {
+  try {
+    if (process.env.FP_PGLITE) return (await import(new URL(`file:///${process.env.FP_PGLITE.replace(/\\/g, '/')}`).href)).PGlite;
+    return (await import('@electric-sql/pglite')).PGlite;
+  } catch {
+    return null;
+  }
+}
+const PGlite = await loadPglite();
+
+async function realPostgres() {
+  const db = new PGlite();
+  const literal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? 'TRUE' : 'FALSE') : `'${String(v).replace(/'/g, "''")}'`);
+  const fill = (sql, params) => {
+    if (!params) return sql;
+    let i = 0;
+    return sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|::|\?/g, (m) => (m === '?' ? literal(params[i++]) : m));
+  };
+  const pad = (n) => String(n).padStart(2, '0');
+  const value = (v) => {
+    if (typeof v === 'bigint') return Number.isSafeInteger(Number(v)) ? Number(v) : String(v);
+    if (v instanceof Date) return `${v.getUTCFullYear()}-${pad(v.getUTCMonth() + 1)}-${pad(v.getUTCDate())} ${pad(v.getUTCHours())}:${pad(v.getUTCMinutes())}:${pad(v.getUTCSeconds())}`;
+    if (v instanceof Uint8Array) return { $bytes: Buffer.from(v).toString('base64'), size: v.length };
+    if (v !== null && typeof v === 'object') return JSON.stringify(v);
+    return v;
+  };
+  const query = async (sql) => {
+    const out = await db.exec(sql, { rowMode: 'array' });
+    return out.map((r) => ({ columns: (r.fields || []).map((f) => ({ name: f.name, type: String(f.dataTypeID) })), rows: (r.rows || []).map((row) => row.map(value)), rowsAffected: r.affectedRows || 0 }));
+  };
+  return { db, query: (sql, params) => query(fill(sql, params)), all: async (sql) => (await db.query(sql)).rows };
+}
+
+test('PostgreSQL refuses every change on a read-only session (what FilePilot opens with Read only)', { skip: !PGlite && 'PGlite not available' }, async () => {
+  const db = new PGlite();
+  await db.exec('CREATE TABLE t (id int PRIMARY KEY); INSERT INTO t VALUES (1);');
+  await db.exec('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY');
+  const through = [];
+  for (const s of ['INSERT INTO t VALUES (2)', 'UPDATE t SET id = 3', 'DELETE FROM t', 'CREATE TABLE u (id int)', 'ALTER TABLE t ADD COLUMN x int', 'TRUNCATE t', 'DROP TABLE t', 'CREATE INDEX ti ON t (id)', 'CREATE SCHEMA s']) {
+    try {
+      await db.exec(s);
+      through.push(s);
+    } catch (err) {
+      assert.match(err.message, /read-only transaction/, s);
+    }
+  }
+  assert.deepEqual(through, [], 'nothing gets through');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM t')).rows[0].n, 1, 'reading still works');
+});
+
+test('against a real PostgreSQL: saving, undo, links both ways, structure, SQL checks, transactions, CSV, a new table', { skip: !PGlite && 'PGlite not available' }, async () => {
+  const S = await realPostgres();
+  await S.db.exec(`CREATE TABLE people (id serial PRIMARY KEY, name text NOT NULL, email varchar(100), kind text CHECK (kind IN ('a','b')), joined timestamp DEFAULT '2026-01-02 03:04:05');
+    CREATE TABLE posts (id serial PRIMARY KEY, author int REFERENCES people(id), title text);
+    INSERT INTO people (name, email, kind) VALUES ('Ana', 'ana@x.test', 'a'), ('Ben', NULL, 'b'), ('Cy', 'cy''s@x.test', 'a');
+    INSERT INTO posts (author, title) VALUES (1, 'Hello'), (2, 'It''s; tricky -- not a comment ?');`);
+  const P = await loadPlugin({ dir, connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }], database: { query: S.query, table: { name: 'more.csv', columns: ['ID', 'Name', 'E-mail'], rows: [['3', 'Cy again', ''], ['4', 'Dee', 'dee@x.test']] } } });
+  await P.panelAction('databases', 'add-save', { label: 'pg', engine: 'postgres', via: 'p1', host: '', user: 'postgres', password: 'pw', database: 'postgres', tls: 'prefer' }, {});
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  let html = await P.renderPanel('browser', place);
+  assert.match(html, /data-action="node:[^"]+\|public"/, 'its schema');
+  const open = (name) => act(html.match(new RegExp(`data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* ${name}"`))[1]);
+  const people = async () => (await S.all('SELECT id, name, email, kind FROM people ORDER BY id')).map((r) => ({ ...r }));
+
+  // The grid: an edit, an added row and a deletion saved together; then each undone.
+  await open('people');
+  const cols = P.record.grids.rows.columns.map((c) => c.name);
+  assert.deepEqual(cols, ['id', 'name', 'email', 'kind', 'joined']);
+  assert.equal(P.record.grids.rows.columns[0].readOnly, true, 'a serial key: numbered by itself');
+  const at = (c) => String(cols.indexOf(c));
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 1, values: { [at('email')]: "ben's@x.test" } }], inserts: [{ values: { [at('name')]: 'Zed' } }], deletes: [2] }) });
+  assert.match(html, /Saved 3 changes/);
+  assert.deepEqual(await people(), [{ id: 1, name: 'Ana', email: 'ana@x.test', kind: 'a' }, { id: 2, name: 'Ben', email: "ben's@x.test", kind: 'b' }, { id: 4, name: 'Zed', email: null, kind: null }]);
+  html = await act('tool:changes');
+  // The added row's key came back (INSERT … RETURNING): all three can be undone.
+  assert.match(html, /Added id 4/);
+  for (let i = 0; i < 3; i++) await act(`undo:${i}`);
+  assert.deepEqual(await people(), [{ id: 1, name: 'Ana', email: 'ana@x.test', kind: 'a' }, { id: 2, name: 'Ben', email: null, kind: 'b' }, { id: 3, name: 'Cy', email: "cy's@x.test", kind: 'a' }]);
+
+  // A declared foreign key, read from pg_constraint: a list, ↗ to the person, and both ways in Structure.
+  html = await open('posts');
+  const author = P.record.grids.rows.columns.find((c) => c.name === 'author');
+  assert.equal(author.ref, 'people');
+  assert.deepEqual(plain(author.options), [{ value: '1', label: 'Ana' }, { value: '2', label: 'Ben' }, { value: '3', label: 'Cy' }]);
+  html = await act('grid-ref', { grid: 'rows', column: '1', name: 'author', value: '2' });
+  assert.deepEqual(plain(P.record.grids.rows.rows.map((r) => r.slice(0, 2))), [[2, 'Ben']]);
+  html = await act('view:structure');
+  assert.match(html, /Pointed to by<\/div><ul class="dbx-links"><li><button[^>]*>posts\.author<\/button><span class="dbx-arrow"[^>]*>→<\/span><code>id<\/code>/);
+
+  // Structure: add a column, change its type, nullability, default and name; an index in its schema.
+  await act('col-add');
+  html = await act('col-save', { cname: 'age', ctype: 'integer', cdef: '0', cnull: false });
+  assert.match(html, /Added the column age/);
+  const age = async () => (await S.all("SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'people' AND column_name IN ('age','years')"))[0];
+  assert.deepEqual({ ...(await age()) }, { column_name: 'age', data_type: 'integer', is_nullable: 'NO', column_default: '0' });
+  const ageAt = cols.length; // after the five
+  html = await act(`col-edit:${ageAt}`);
+  html = await act('col-save', { cname: 'years', ctype: 'bigint', cdef: '1', cnull: true });
+  assert.deepEqual({ ...(await age()) }, { column_name: 'years', data_type: 'bigint', is_nullable: 'YES', column_default: '1' });
+  html = await act('index-add', { ixcols: 'email', ixunique: true });
+  assert.equal((await S.all("SELECT count(*)::int AS n FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_people_email'"))[0].n, 1);
+  html = await act('index-drop:uq_people_email');
+  assert.equal((await S.all("SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = 'uq_people_email'"))[0].n, 0);
+  html = await act(`col-drop:${ageAt}`);
+  assert.equal((await S.all("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'people' AND column_name = 'years'"))[0].n, 0);
+
+  // SQL: every row asks first; how many is counted first; Explain; a transaction rolled back.
+  await act('new-query');
+  html = await act('run', { sql: "UPDATE people SET kind = 'b'" });
+  assert.match(html, /every row/);
+  html = await act('run-anyway', { sql: "UPDATE people SET kind = 'b'" });
+  assert.equal((await S.all("SELECT count(*)::int AS n FROM people WHERE kind = 'b'"))[0].n, 3);
+  html = await act('run', { sql: "UPDATE people SET kind = 'a' WHERE id < 3" });
+  assert.equal((await S.all("SELECT count(*)::int AS n FROM people WHERE kind = 'a'"))[0].n, 2, 'two rows: run at once');
+  html = await act('explain', { sql: 'SELECT * FROM posts WHERE author = 1', sql_selection: '' });
+  assert.ok(P.record.grids.result.rows.some((r) => /Scan/.test(String(r[0]))), 'a query plan');
+  await act('tx');
+  html = await act('run', { sql: "UPDATE people SET name = 'Temp' WHERE id = 1" });
+  assert.match(html, /In a transaction/);
+  html = await act('rollback');
+  assert.equal((await S.all('SELECT name FROM people WHERE id = 1'))[0].name, 'Ana', 'rolled back');
+
+  // CSV: E-mail → email, a known id left out (ON CONFLICT DO NOTHING), empty cells NULL where allowed.
+  html = await open('people');
+  await act('csv-open');
+  await act('csv-pick');
+  html = await act('csv-run', { 'map:0': 'id', 'map:1': 'name', 'map:2': 'email', skipKnown: true });
+  assert.match(html, /Imported 1 row into people; left out 1 row whose key was there already/);
+  assert.deepEqual({ ...(await S.all('SELECT id, name, email FROM people WHERE id = 4'))[0] }, { id: 4, name: 'Dee', email: 'dee@x.test' });
+
+  // A new table: its key an identity column.
+  await act('tool:newtable');
+  html = await act('newtable-run', { tname: 'notes', c0name: 'id', c0type: 'bigint', c0null: false, c1name: 'body', c1type: 'text', c1null: true, c1def: "it's", autoId: true });
+  assert.match(html, /Made the table notes/);
+  await S.db.exec('INSERT INTO notes DEFAULT VALUES');
+  assert.deepEqual((await S.all('SELECT * FROM notes')).map((r) => ({ id: Number(r.id), body: r.body })), [{ id: 1, body: "it's" }]);
+});
