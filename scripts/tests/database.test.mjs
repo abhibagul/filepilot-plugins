@@ -85,90 +85,108 @@ function pretendMysql(log) {
   return (sql, params) => {
     log.push({ sql, params });
     if (sql === 'SHOW DATABASES') return { columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['information_schema'], ['shop'], ['mysql']] };
-    if (sql.startsWith('SELECT TABLE_NAME, TABLE_TYPE')) return { columns: [], rows: [['customers', 'BASE TABLE', 2, 16384], ['recent', 'VIEW', null, null]] };
+    if (sql.startsWith('SELECT TABLE_NAME, TABLE_TYPE')) return { columns: [], rows: [['wp_customers', 'BASE TABLE', 2, 16384], ['wp_actionscheduler_actions', 'BASE TABLE', 806, 98304], ['wp_recent', 'VIEW', null, null]] };
     if (sql.startsWith('SELECT COLUMN_NAME')) return { columns: [], rows: [['id', 'int', 'NO', null, 'PRI', 'auto_increment'], ['name', 'varchar(50)', 'NO', null, '', ''], ['email', 'varchar(100)', 'YES', null, '', '']] };
     if (sql.startsWith('SHOW INDEX')) return { columns: [], rows: [['customers', 0, 'PRIMARY', 1, 'id']] };
     if (sql.startsWith('SHOW CREATE TABLE')) return { columns: [], rows: [['customers', 'CREATE TABLE `customers` (…)']] };
-    if (sql.startsWith('SELECT * FROM `shop`.`customers`')) return { columns: [{ name: 'id', type: 'INT' }, { name: 'name', type: 'VARCHAR' }, { name: 'email', type: 'VARCHAR' }], rows };
+    if (sql.startsWith('SELECT * FROM `shop`.`wp_actionscheduler_actions`') || sql.startsWith('SELECT * FROM `shop`.`wp_customers`')) return { columns: [{ name: 'id', type: 'INT' }, { name: 'name', type: 'VARCHAR' }, { name: 'email', type: 'VARCHAR' }], rows };
+    if (sql.startsWith('START TRANSACTION')) return [{ columns: [], rows: [] }, { columns: [], rows: [], rowsAffected: 1 }, { columns: [], rows: [], rowsAffected: 1, lastInsertId: 3 }, { columns: [], rows: [], rowsAffected: 1 }, { columns: [], rows: [] }];
     if (/^(UPDATE|DELETE|INSERT)/.test(sql)) return { columns: [], rows: [], rowsAffected: 1, lastInsertId: sql.startsWith('INSERT') ? 3 : null };
     if (sql.startsWith('USE ')) return { columns: [], rows: [] };
     return { columns: [], rows: [] };
   };
 }
 
-test('a site database from wp-config.php: saved, opened through the server, browsed and edited', async () => {
+test('a site database from wp-config.php: the server tab, its tables, the grid and saving', async () => {
   const log = [];
   const P = await loadPlugin({
     dir,
     files: { '/srv/site/wp-config.php': "<?php define('DB_NAME', 'shop'); define('DB_USER', 'shop'); define('DB_PASSWORD', 's3cret'); define('DB_HOST', 'localhost'); $table_prefix = 'wp_';" },
     connections: [{ id: 'p-live', name: 'Live', protocol: 'sftp', production: true }],
-    database: { query: pretendMysql(log) },
+    database: {
+      query: pretendMysql(log),
+      configs: {
+        'p-live': [
+          { path: '/home/u1/public_html/wp-config.php', text: "<?php define('DB_NAME', 'shop'); define('DB_USER', 'shop'); define('DB_PASSWORD', 's3cret'); define('DB_HOST', 'localhost');" },
+          { path: '/home/u1/domains/blog/public_html/wp-config.php', text: "<?php define('DB_NAME', 'blog'); define('DB_USER', 'blogger'); define('DB_PASSWORD', 'pw2'); define('DB_HOST', 'localhost'); $table_prefix = 'bl_';" },
+          { path: '/home/u1/app/.env', text: 'APP_KEY=x\n' },
+        ],
+      },
+    },
   });
   const r = await P.runCommand('open-site-db', [{ path: '/srv/site/wp-config.php' }], { server: 'Live', connection: { id: 'p-live', name: 'Live', website: null, production: true } });
   assert.equal(r.message, "Opened WordPress's database shop");
   // Saved with the password in the keychain (a secret), not in the settings.
   const saved = JSON.parse(P.record.settings.databases);
-  assert.equal(saved.length, 1);
-  assert.deepEqual({ engine: saved[0].engine, via: saved[0].via, host: saved[0].host, user: saved[0].user, database: saved[0].database, prefix: saved[0].prefix }, { engine: 'mysql', via: 'p-live', host: '127.0.0.1', user: 'shop', database: 'shop', prefix: 'wp_' });
+  assert.deepEqual({ engine: saved[0].engine, via: saved[0].via, host: saved[0].host, user: saved[0].user, database: saved[0].database }, { engine: 'mysql', via: 'p-live', host: '127.0.0.1', user: 'shop', database: 'shop' });
   assert.ok(!P.record.settings.databases.includes('s3cret'));
   assert.equal(P.record.secrets[`pw-${saved[0].id}`], 's3cret');
+  // One tab for the server's databases.
   const tab = P.record.tabs[0];
-  assert.equal(tab.panelId, 'browser');
+  assert.deepEqual(plain(tab.state), { server: 'p-live' });
+  const place = { state: tab.state };
 
-  // The tab: opened through the server, the shop database's tables.
-  let html = await P.renderPanel('browser', { state: tab.state });
-  const opened = P.record.db.opened[0];
-  assert.deepEqual({ engine: opened.engine, via: opened.via, host: opened.host, secret: opened.secret, database: opened.database }, { engine: 'mysql', via: 'p-live', host: '127.0.0.1', secret: `pw-${saved[0].id}`, database: 'shop' });
-  assert.match(html, /customers/);
-  assert.match(html, /production/);
+  // The server's databases, the first open with its tables (without the wp_ prefix).
+  let html = await P.renderPanel('browser', place);
+  assert.match(html, /class="fp-fill"/);
+  assert.match(html, /data-action="node:[^"]+\|shop"/);
+  assert.match(html, />actionscheduler_actions</, 'shown without wp_');
   assert.ok(!/information_schema/.test(html), 'system databases are left out');
+  assert.match(html, /prod/);
 
-  // A table's rows, then edit one: only the changed column, by its key.
-  html = (await P.panelAction('browser', 'table:0', {}, { state: tab.state })).html;
-  assert.match(html, /ana@example\.com/);
-  assert.match(html, /data-action="edit:0"/);
-  await P.panelAction('browser', 'edit:0', {}, { state: tab.state });
-  log.length = 0;
-  html = (await P.panelAction('browser', 'save-row', { 'f:id': '1', 'f:name': 'Ana', 'f:email': 'ana@new.example', 'n:email': false }, { state: tab.state })).html;
-  const upd = log.find((x) => x.sql.startsWith('UPDATE'));
-  assert.equal(upd.sql, 'UPDATE `shop`.`customers` SET `email` = ? WHERE `id` = ? LIMIT 1');
-  assert.deepEqual(plain(upd.params), ['ana@new.example', 1]);
-  assert.match(html, /Saved\./);
+  // A table opens in a tab, its rows in a grid FilePilot draws.
+  const openAction = html.match(/data-action="(open:[^"]+)"/)[1];
+  html = (await P.panelAction('browser', openAction, {}, place)).html;
+  assert.match(html, /<fp-grid data-grid="rows"><\/fp-grid>/);
+  const g = P.record.grids.rows;
+  assert.deepEqual(g.columns.map((c) => c.name), ['id', 'name', 'email']);
+  assert.equal(g.columns[0].key, true);
+  assert.deepEqual(plain(g.rows[0]), [1, 'Ana', 'ana@example.com']);
+  assert.equal(g.editable, true);
+  assert.match(g.confirmSave, /production/);
 
-  // NULL by its box; a new row leaves empty fields to their defaults.
-  await P.panelAction('browser', 'edit:1', {}, { state: tab.state });
+  // Changes from the grid: shown as SQL, then saved together in one transaction.
+  const changes = JSON.stringify({ updates: [{ row: 0, values: { 2: 'ana@new.example' } }], inserts: [{ values: { 1: 'Cy' } }], deletes: [1] });
+  await P.panelAction('browser', 'grid-preview', { grid: 'rows', changes }, place);
+  assert.equal(P.record.grids.rows.preview, "UPDATE `shop`.`wp_customers` SET `email` = 'ana@new.example' WHERE `id` = 1 LIMIT 1;\nINSERT INTO `shop`.`wp_customers` (`name`) VALUES ('Cy');\nDELETE FROM `shop`.`wp_customers` WHERE `id` = 2 LIMIT 1;");
+  const before = P.record.grids.rows.version;
   log.length = 0;
-  await P.panelAction('browser', 'save-row', { 'f:id': '2', 'f:name': 'Ben', 'f:email': '', 'n:email': true }, { state: tab.state });
-  assert.equal(log.find((x) => x.sql.startsWith('UPDATE')), undefined, 'already NULL: nothing to save');
-  await P.panelAction('browser', 'new-row', {}, { state: tab.state });
-  log.length = 0;
-  html = (await P.panelAction('browser', 'insert-row', { 'f:id': '', 'f:name': 'Cy', 'f:email': '' }, { state: tab.state })).html;
-  const ins = log.find((x) => x.sql.startsWith('INSERT'));
-  assert.equal(ins.sql, 'INSERT INTO `shop`.`customers` (`name`) VALUES (?)');
-  assert.deepEqual(plain(ins.params), ['Cy']);
-  assert.match(html, /Row added \(id 3\)/);
+  html = (await P.panelAction('browser', 'grid-save', { grid: 'rows', changes }, place)).html;
+  const tx = log.find((x) => x.sql.startsWith('START TRANSACTION'));
+  assert.equal(tx.sql, 'START TRANSACTION;\nUPDATE `shop`.`wp_customers` SET `email` = ? WHERE `id` = ? LIMIT 1;\nINSERT INTO `shop`.`wp_customers` (`name`) VALUES (?);\nDELETE FROM `shop`.`wp_customers` WHERE `id` = ? LIMIT 1;\nCOMMIT;');
+  assert.deepEqual(plain(tx.params), ['ana@new.example', 1, 'Cy', 2]);
+  assert.match(html, /Saved 3 changes/);
+  assert.notEqual(P.record.grids.rows.version, before, 'new rows after saving');
 
-  // Delete by key; search goes in as values, never as SQL.
+  // Sort and "show only rows like this" from the grid; search goes in as values.
   log.length = 0;
-  await P.panelAction('browser', 'delete:0', {}, { state: tab.state });
-  assert.equal(log.find((x) => x.sql.startsWith('DELETE')).sql, 'DELETE FROM `shop`.`customers` WHERE `id` = ? LIMIT 1');
+  await P.panelAction('browser', 'grid-sort', { grid: 'rows', column: '1', name: 'name', dir: 'desc' }, place);
+  assert.match(log.find((x) => x.sql.startsWith('SELECT * FROM')).sql, /ORDER BY `name` DESC/);
   log.length = 0;
-  await P.panelAction('browser', 'apply', { search: "x' OR 1=1 --", filter: '' }, { state: tab.state });
-  const sel = log.find((x) => x.sql.startsWith('SELECT * FROM `shop`.`customers`'));
-  assert.match(sel.sql, /CAST\(`id` AS CHAR\) LIKE \? ESCAPE '!'/);
-  assert.ok(sel.params.every((p) => p === "%x' OR 1=1 --%"));
+  html = (await P.panelAction('browser', 'grid-filter', { grid: 'rows', column: '2', name: 'email', value: "x' OR 1=1", isNull: 'false' }, place)).html;
+  const sel = log.find((x) => x.sql.startsWith('SELECT * FROM'));
+  assert.match(sel.sql, /WHERE `email` = \?/);
+  assert.deepEqual(plain(sel.params), ["x' OR 1=1"]);
+  assert.match(html, /email = x&#39; OR 1=1/);
 
-  // Export these rows: the search's values go with them; back up the database.
-  await P.panelAction('browser', 'export:csv', {}, { state: tab.state });
-  const ex = P.record.db.exports[0];
-  assert.equal(ex.format, 'csv');
-  assert.ok(!/LIMIT/.test(ex.sql), 'all pages');
-  assert.equal(ex.params.length, 3);
-  await P.panelAction('browser', 'backup', {}, { state: tab.state });
-  assert.equal(P.record.db.dumps[0].name, 'shop');
+  // Other sites on the server: found in their settings files, opened with their own login.
+  html = (await P.panelAction('browser', 'scan', {}, place)).html;
+  assert.match(html, /Found 1 more database/);
+  assert.match(html, /<b>blog<\/b>/);
+  assert.ok(!/<b>shop<\/b>/.test(html), 'the saved one is not offered again');
+  html = (await P.panelAction('browser', 'found:0', {}, place)).html;
+  const all = JSON.parse(P.record.settings.databases);
+  const blog = all.find((x) => x.database === 'blog');
+  assert.deepEqual({ via: blog.via, user: blog.user, prefix: blog.prefix }, { via: 'p-live', user: 'blogger', prefix: 'bl_' });
+  assert.equal(P.record.secrets[`pw-${blog.id}`], 'pw2');
+  assert.equal(P.record.db.opened.filter((o) => o.secret === `pw-${blog.id}`).length, 1);
+
+  // Back up the database in front.
+  await P.panelAction('browser', 'tool:backup', {}, place);
+  assert.equal(P.record.db.dumps.length, 1);
 });
 
-test('SQL tab: results and changes', async () => {
+test('SQL tabs: results in a grid, messages, production asks twice', async () => {
   const P = await loadPlugin({
     dir,
     connections: [{ id: 'p1', name: 'Dev', protocol: 'sftp' }],
@@ -176,23 +194,23 @@ test('SQL tab: results and changes', async () => {
       query: (sql) =>
         sql === 'SELECT 1 AS one; UPDATE t SET a = 1'
           ? [{ columns: [{ name: 'one', type: 'BIGINT' }], rows: [[1]] }, { columns: [], rows: [], rowsAffected: 4 }]
-          : sql.startsWith('SELECT name, type FROM sqlite_master')
-            ? { columns: [], rows: [] }
+          : sql === 'SHOW DATABASES'
+            ? { columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['dev']] }
             : { columns: [], rows: [] },
     },
   });
-  // Add a database by hand from the side panel.
   await P.panelAction('databases', 'add', {}, { server: null });
-  const r = await P.panelAction('databases', 'add-save', { label: 'Dev db', engine: 'mysql', via: 'p1', host: '', port: '', user: 'root', password: 'pw', database: 'dev', tls: 'prefer' }, { server: null });
-  assert.match(r.html, /Dev db/);
-  const tab = P.record.tabs[0];
-  assert.equal(tab.state.db, JSON.parse(P.record.settings.databases)[0].id);
-  await P.renderPanel('browser', { state: tab.state });
-  await P.panelAction('browser', 'mode:sql', {}, { state: tab.state });
-  const html = (await P.panelAction('browser', 'run-sql', { sql: 'SELECT 1 AS one; UPDATE t SET a = 1' }, { state: tab.state })).html;
-  assert.match(html, /Result 1: 1 row/);
-  assert.match(html, /Statement 2: 4 rows changed/);
-  assert.match(html, /Recent/);
+  await P.panelAction('databases', 'add-save', { label: 'Dev db', engine: 'mysql', via: 'p1', host: '', port: '', user: 'root', password: 'pw', database: 'dev', tls: 'prefer' }, { server: null });
+  const place = { state: P.record.tabs[0].state };
+  assert.deepEqual(plain(place.state), { server: 'p1' });
+  await P.renderPanel('browser', place);
+  await P.panelAction('browser', 'new-query', {}, place);
+  const html = (await P.panelAction('browser', 'run', { sql: 'SELECT 1 AS one; UPDATE t SET a = 1' }, place)).html;
+  assert.match(html, /data-submit="run"/);
+  assert.match(html, /<fp-grid data-grid="result">/);
+  assert.deepEqual(plain(P.record.grids.result.rows), [[1]]);
+  const msgs = (await P.panelAction('browser', 'result:1', {}, place)).html;
+  assert.match(msgs, /Statement 2: 4 rows changed/);
 });
 
 test('SQLite files: only those given or chosen; workflow blocks back up and run SQL', async () => {

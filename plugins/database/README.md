@@ -16,21 +16,32 @@ database, your host's "remote MySQL") opens directly.
 
 Passwords are kept in your system's keychain, never in the plugin's settings.
 
-## In a database's tab
+## The database tab
 
-- **Tables** on the left (filter them), with their row counts; MySQL's databases and PostgreSQL's
-  schemas to choose from.
-- **Rows**: page through them, sort by a column, search every column, or filter with your own
-  `WHERE`. **Edit**, **add** and **delete** rows of tables with a primary key (SQLite: any table).
-- **Structure**: columns, types, defaults, indexes, and how the table is made.
-- **SQL**: run one or more statements; each gives a table of rows or what it changed. Recent
-  queries are kept.
-- **Export** rows as CSV, JSON or SQL; **Back up** the whole database as a `.sql.gz` file;
-  **Import** a `.sql` or `.sql.gz` file (mysqldump and pg_dump files work, triggers included).
+A server's databases open together in one tab, laid out like a database app:
+
+- **Left**: the server, and every database the login can open, each folding open to show its
+  tables (without the site's `wp_` prefix). **Find a table** filters them. **Also on this server**
+  finds the other sites' `wp-config.php` and `.env` files there and offers their databases too,
+  each with its own login: one click opens them.
+- **Right**: tabs for the tables and SQL queries you open, side by side.
+- **Rows** are a spreadsheet: click, drag a range, type or double-click to change a cell (Enter,
+  Tab, Esc), drag the corner square to fill down, copy and paste (also with Excel), Ctrl+Z,
+  right-click to set NULL, show only rows like this, add, duplicate or delete rows. Changes wait,
+  marked, until **Save**; **Show SQL** says exactly what will run, and they are saved together
+  (all, or none). The bottom panel shows the selected cell's whole value.
+- Sort by a column, search every column, add filters (is, contains, is NULL, or your own SQL),
+  page through 50 to 500 rows at a time; **Structure** shows columns, keys, indexes and how the
+  table is made.
+- **SQL tabs**: Ctrl+Enter runs; each result shows in the same kind of sheet, with Messages for
+  what changed.
+- **Export** rows as CSV, JSON or SQL; **Back up** a database as a `.sql.gz` file; **Import** a
+  `.sql` or `.sql.gz` file (mysqldump and pg_dump files work, triggers included).
 - **Find and replace** an old web address in every text column. WordPress's serialized settings
   (widgets, theme options) keep working: their lengths are written again.
 
-On a server marked **production**, saving, deleting, importing and running SQL are confirmed first.
+On a server marked **production**, saving and importing are confirmed first, and SQL that changes
+data asks for a second click.
 
 ## Workflow blocks
 

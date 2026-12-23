@@ -337,7 +337,7 @@ async function removeEntry(id) {
   await store();
   const o = opened.get(id);
   opened.delete(id);
-  views.delete(id);
+  for (const w of workspaces.values()) w.nodes = null;
   if (o) await FilePilotAPI.db.close(o.handle).catch(() => {});
 }
 
@@ -469,42 +469,111 @@ function searchWhere(engine, columns, term) {
   return { sql: cols.map((c) => `${cast(c)} ${like} ? ESCAPE '!'`).join(' OR '), params: cols.map(() => likeAnywhere(term)) };
 }
 
-// ── Views (one per open tab) ──────────────────────────────────────────────
+// ── Workspaces: one per open tab (a server's databases, or one database) ──
 
-/** id → what its tab shows */
-const views = new Map();
+/** key → what its tab shows */
+const workspaces = new Map();
 
-function viewOf(id) {
-  if (!views.has(id)) views.set(id, { where: null, table: null, mode: 'data', page: 0, size: 100, sort: null, dir: 'ASC', search: '', filter: '', edit: null, sql: '', results: null, history: [], note: null, find: '', repl: '', replaceReport: null, onlyPrefix: true, desc: null, list: null, places: null });
-  return views.get(id);
+function wsKey(state) {
+  return state && state.server ? `server:${state.server}` : `db:${state && state.db}`;
 }
 
-/** The table a view shows, and its description (cached). */
-async function currentTable(e, v) {
-  if (!v.table) return null;
-  if (!v.desc) v.desc = await describe(e, v.table);
-  return v.desc;
+/** The saved databases a tab shows: all through its server, or the one it was opened for. */
+async function wsEntries(state) {
+  const list = await entries();
+  if (state && state.server) return list.filter((e) => e.via === state.server);
+  const e = list.find((x) => x.id === (state && state.db));
+  if (!e) return [];
+  return e.via ? list.filter((x) => x.via === e.via) : [e];
 }
 
-async function loadRows(e, v) {
+function wsOf(key) {
+  if (!workspaces.has(key)) workspaces.set(key, { nodes: null, expanded: {}, tables: {}, tabs: [], active: null, current: null, found: null, note: null, seq: 0, errors: {}, pending: null });
+  return workspaces.get(key);
+}
+
+/** The databases (MySQL), schemas (PostgreSQL) or file (SQLite) each saved database shows. */
+async function loadNodes(ws, list) {
+  const nodes = [];
+  ws.errors = {};
+  for (const e of list) {
+    const engine = engineOf(e);
+    try {
+      await connect(e);
+      if (engine === 'sqlite') nodes.push({ key: `${e.id}|`, entry: e, where: '', label: e.name.replace(/ \(.*\)$/, '') });
+      else {
+        let places = await containers(e);
+        if (engine === 'mysql' && e.database) places = [e.database, ...places.filter((p) => p !== e.database)];
+        if (engine === 'postgres' && !places.length) places = ['public'];
+        for (const p of places) {
+          const label = engine === 'postgres' ? (places.length === 1 ? e.database || p : `${e.database || 'postgres'} · ${p}`) : p;
+          nodes.push({ key: `${e.id}|${p}`, entry: e, where: p, label });
+        }
+      }
+    } catch (err) {
+      ws.errors[e.id] = err.message || String(err);
+      nodes.push({ key: `${e.id}|!`, entry: e, where: null, label: e.database || e.name, error: ws.errors[e.id] });
+    }
+  }
+  ws.nodes = nodes;
+  const firstOk = nodes.find((n) => !n.error);
+  if (!ws.current || !nodes.some((n) => n.key === ws.current)) ws.current = firstOk ? firstOk.key : null;
+  if (firstOk && !Object.keys(ws.expanded).length) ws.expanded[firstOk.key] = true;
+}
+
+const nodeOf = (ws, key) => (ws.nodes || []).find((n) => n.key === key) || null;
+
+async function nodeTables(ws, node) {
+  if (!ws.tables[node.key]) ws.tables[node.key] = await tables(node.entry, node.where || undefined).catch((err) => ((ws.note = { kind: 'error', text: err.message }), []));
+  return ws.tables[node.key];
+}
+
+function openTableTab(ws, node, t) {
+  const id = `${node.key}#${t.name}`;
+  if (!ws.tabs.some((x) => x.id === id)) ws.tabs.push({ id, kind: 'table', node: node.key, table: t, page: 0, size: 100, sort: null, search: '', filters: [], view: 'data', loads: 0, preview: null, filterOpen: false });
+  ws.active = id;
+  ws.current = node.key;
+}
+
+function newQueryTab(ws, nodeKey, sql) {
+  ws.seq += 1;
+  const id = `q${ws.seq}`;
+  ws.tabs.push({ id, kind: 'query', label: `Query ${ws.seq}`, node: nodeKey, sql: sql || '', results: null, messages: [], resultIdx: 0, ran: 0, pending: null, sort: {} });
+  ws.active = id;
+}
+
+function toolTab(ws, kind, nodeKey, label) {
+  const id = `${kind}:${nodeKey}`;
+  if (!ws.tabs.some((x) => x.id === id)) ws.tabs.push({ id, kind, label, node: nodeKey });
+  ws.active = id;
+}
+
+// ── A table's rows ────────────────────────────────────────────────────────
+
+async function loadRows(e, tab, d) {
   const engine = engineOf(e);
-  const d = await currentTable(e, v);
-  const t = v.table;
-  const s = searchWhere(engine, d.columns, v.search);
   const conds = [];
   const params = [];
+  const s = searchWhere(engine, d.columns, tab.search);
   if (s.sql) {
     conds.push(`(${s.sql})`);
     params.push(...s.params);
   }
-  if (v.filter.trim()) conds.push(`(${v.filter.trim()})`);
+  for (const f of tab.filters) {
+    if (f.raw) conds.push(`(${f.raw})`);
+    else if (f.isNull) conds.push(`${qi(engine, f.column)} IS NULL`);
+    else {
+      conds.push(`${qi(engine, f.column)} = ?`);
+      params.push(f.value);
+    }
+  }
   const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
-  const order = v.sort ? ` ORDER BY ${qi(engine, v.sort)} ${v.dir === 'DESC' ? 'DESC' : 'ASC'}` : '';
+  const order = tab.sort ? ` ORDER BY ${qi(engine, tab.sort.column)} ${tab.sort.dir === 'desc' ? 'DESC' : 'ASC'}` : '';
   const pick = d.rowid ? `rowid AS ${qi(engine, '__rowid')}, *` : '*';
-  const sql = `SELECT ${pick} FROM ${tableRef(engine, t)}${where}${order} LIMIT ${v.size + 1} OFFSET ${v.page * v.size}`;
-  const r = await q(e, sql, params.length ? params : null, v.size + 1);
+  const sql = `SELECT ${pick} FROM ${tableRef(engine, tab.table)}${where}${order}`;
+  const r = await q(e, `${sql} LIMIT ${tab.size + 1} OFFSET ${tab.page * tab.size}`, params.length ? params : null, tab.size + 1);
   const res = r[r.length - 1] || { columns: [], rows: [] };
-  return { sql, where, params, columns: res.columns, rows: res.rows.slice(0, v.size), more: res.rows.length > v.size };
+  return { sql, params, columns: res.columns, rows: res.rows.slice(0, tab.size), more: res.rows.length > tab.size };
 }
 
 /** The WHERE that finds one row by its key. */
@@ -517,45 +586,144 @@ function keyWhere(engine, d, columns, row) {
     if (i < 0) throw new Error(`The key column ${k} is not in the rows shown`);
     const v = row[i];
     if (v !== null && typeof v === 'object') throw new Error('This row’s key is binary: change it with SQL');
-    parts.push(v === null ? `${qi(engine, d.rowid ? 'rowid' : k)} IS NULL` : `${qi(engine, d.rowid ? 'rowid' : k)} = ?`);
+    const col = qi(engine, d.rowid ? 'rowid' : k);
+    parts.push(v === null ? `${col} IS NULL` : `${col} = ?`);
     if (v !== null) params.push(v);
   }
   return { sql: parts.join(' AND '), params };
 }
 
+/** A value as SQL text, to show (never run: running binds values). */
+function shownLiteral(v) {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+
+/** The statements the grid's changes make: [{ sql, params }]. */
+function changeStatements(engine, tab, d, changes) {
+  const ref = tableRef(engine, tab.table);
+  const shown = tab.shown;
+  const names = tab.gridCols;
+  const limit = engine === 'mysql' ? ' LIMIT 1' : '';
+  const out = [];
+  for (const u of changes.updates || []) {
+    const row = shown.rows[u.row];
+    if (!row) continue;
+    const k = keyWhere(engine, d, shown.columns, row);
+    const sets = Object.entries(u.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => n);
+    if (!sets.length) continue;
+    out.push({ sql: `UPDATE ${ref} SET ${sets.map(([n]) => `${qi(engine, n)} = ?`).join(', ')} WHERE ${k.sql}${limit}`, params: [...sets.map(([, v]) => v), ...k.params] });
+  }
+  for (const ins of changes.inserts || []) {
+    const sets = Object.entries(ins.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => n);
+    if (sets.length) out.push({ sql: `INSERT INTO ${ref} (${sets.map(([n]) => qi(engine, n)).join(', ')}) VALUES (${sets.map(() => '?').join(', ')})`, params: sets.map(([, v]) => v) });
+    else out.push({ sql: engine === 'mysql' ? `INSERT INTO ${ref} () VALUES ()` : `INSERT INTO ${ref} DEFAULT VALUES`, params: [] });
+  }
+  for (const r of changes.deletes || []) {
+    const row = shown.rows[r];
+    if (!row) continue;
+    const k = keyWhere(engine, d, shown.columns, row);
+    out.push({ sql: `DELETE FROM ${ref} WHERE ${k.sql}${limit}`, params: k.params });
+  }
+  return out;
+}
+
+function previewOf(stmts) {
+  return stmts.map((s) => { let i = 0; return s.sql.replace(/\?/g, () => shownLiteral(s.params[i++])) + ';'; }).join('\n');
+}
+
+/** Run the statements together: all of them, or none. */
+async function runTogether(e, stmts) {
+  const engine = engineOf(e);
+  const begin = engine === 'mysql' ? 'START TRANSACTION' : 'BEGIN';
+  const sql = [begin, ...stmts.map((s) => s.sql), 'COMMIT'].join(';\n') + ';';
+  const params = stmts.flatMap((s) => s.params);
+  try {
+    const r = await q(e, sql, params.length ? params : null, 1);
+    return r.slice(1, 1 + stmts.length);
+  } catch (err) {
+    await q(e, 'ROLLBACK').catch(() => {});
+    throw err;
+  }
+}
+
 // ── Drawing ───────────────────────────────────────────────────────────────
 
 const STYLE = `<style>
-.db { display: grid; grid-template-columns: minmax(170px, 230px) 1fr; gap: 12px; align-items: start; }
-.db-side { position: sticky; top: 0; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 140px); }
-.db-tables { overflow: auto; border: 1px solid var(--fp-border); border-radius: 10px; background: var(--fp-card); }
-.db-tables button { display: flex; width: 100%; justify-content: space-between; gap: 8px; border: 0; border-radius: 0; background: transparent; padding: 6px 10px; font-size: 12px; text-align: left; color: var(--fp-text); }
-.db-tables button:hover { background: var(--fp-hover, rgba(127,127,127,.08)); }
-.db-tables button.on { background: color-mix(in srgb, var(--fp-brand) 14%, transparent); font-weight: 600; }
-.db-tables .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.db-tables .c { color: var(--fp-muted); font-variant-numeric: tabular-nums; font-size: 11px; }
-.db-main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.db-grid { max-height: calc(100vh - 260px); }
-.db-grid th { position: sticky; top: 0; background: var(--fp-card); z-index: 1; white-space: nowrap; }
-.db-grid th button { border: 0; background: transparent; padding: 0; font: inherit; font-weight: 600; color: inherit; }
-.db-grid td { max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
-.db-grid td.null { color: var(--fp-muted); font-style: italic; }
-.db-grid td.bin { color: var(--fp-muted); }
-.db-grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
-.db-grid td.act { width: 1%; padding: 2px 6px; }
-.db-grid td.act button { padding: 2px 6px; min-height: 0; }
-.db-sql { width: 100%; min-height: 140px; font-family: var(--fp-mono, ui-monospace, Consolas, monospace); font-size: 12.5px; }
-.db-pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 360px; overflow: auto; margin: 0; }
-.db-form { display: grid; grid-template-columns: minmax(120px, 200px) 1fr auto; gap: 6px 10px; align-items: center; }
-.db-form .t { color: var(--fp-muted); font-size: 11px; }
-.db-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.db-head h2 { margin: 0; font-size: 15px; }
-@media (max-width: 720px) { .db { grid-template-columns: 1fr; } .db-side { position: static; max-height: none; } }
+.dbx { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--fp-bg); }
+.dbx-side { width: 272px; flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--fp-sunken); border-right: 1px solid var(--fp-border); }
+.dbx-head { display: flex; align-items: center; gap: 10px; padding: 12px; border-bottom: 1px solid var(--fp-border); }
+.dbx-badge { width: 32px; height: 32px; border-radius: 8px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px;
+  background: color-mix(in srgb, var(--fp-brand) 14%, transparent); color: var(--fp-brand); }
+.dbx-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.dbx-head-text b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-head-text span { font-size: 11px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-find { display: flex; gap: 6px; padding: 10px 12px 6px; }
+.dbx-find input { flex: 1; min-width: 0; }
+.dbx-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 1px; }
+.dbx-cap { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--fp-muted); padding: 8px 6px 4px; }
+.dbx-tree button { justify-content: flex-start; width: 100%; border: 0; background: transparent; font-weight: 400; text-align: left; }
+.dbx-tree button:hover { background: var(--fp-hover); }
+.dbx-db { height: 34px; padding: 0 8px; gap: 8px; border-radius: 8px; font-weight: 600 !important; }
+.dbx-db.cur { background: var(--fp-card) !important; box-shadow: inset 0 0 0 1px var(--fp-border); }
+.dbx-chev { width: 12px; color: var(--fp-muted); font-size: 10px; flex: none; }
+.dbx-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fp-border-2); flex: none; }
+.dbx-db.cur .dbx-dot { background: var(--fp-brand); }
+.dbx-db.err .dbx-dot { background: var(--fp-error); }
+.dbx-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'Fira Code', ui-monospace, monospace; font-variant-ligatures: none; font-size: 12px; }
+.dbx-count { color: var(--fp-muted); font-size: 11px; font-weight: 400; flex: none; }
+.dbx-t { height: 28px; padding: 0 10px 0 30px; gap: 8px; border-radius: 6px; }
+.dbx-t.on { background: var(--fp-selected) !important; font-weight: 600; }
+.dbx-t span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-num { color: var(--fp-muted); font-size: 11px; font-family: 'Fira Code', ui-monospace, monospace; }
+.dbx-err { margin: 2px 8px 6px 30px; font-size: 11.5px; color: var(--fp-error); }
+.dbx-found { display: flex; align-items: center; gap: 8px; margin: 2px 0; padding: 6px 8px; border: 1px dashed var(--fp-border-2); border-radius: 8px; }
+.dbx-found span { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.dbx-found b { font-size: 12px; font-family: 'Fira Code', ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-found small { font-size: 10.5px; color: var(--fp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-found button { width: auto !important; height: 24px; padding: 0 10px; border: 1px solid var(--fp-border) !important; background: var(--fp-card) !important; font-weight: 600 !important; }
+.dbx-foot { display: flex; flex-wrap: wrap; gap: 2px; padding: 8px 10px; border-top: 1px solid var(--fp-border); }
+.dbx-foot button, .dbx-ghost { height: 26px; padding: 0 8px; border: 0; background: transparent; color: var(--fp-text-2); font-size: 11.5px; }
+.dbx-foot button:hover, .dbx-ghost:hover { background: var(--fp-hover); color: var(--fp-text); }
+.dbx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dbx-tabs { display: flex; align-items: flex-end; gap: 4px; height: 40px; padding: 0 10px; background: var(--fp-tabbar); border-bottom: 1px solid var(--fp-border); flex: none; overflow-x: auto; }
+.dbx-tab { display: flex; align-items: center; gap: 2px; height: 33px; padding: 0 4px 0 12px; margin-bottom: -1px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0; color: var(--fp-text-2); flex: none; max-width: 260px; }
+.dbx-tab.on { background: var(--fp-bg); border-color: var(--fp-border); color: var(--fp-text); }
+.dbx-tab button { border: 0; background: transparent; height: 26px; padding: 0 4px; color: inherit; font-weight: 500; min-width: 0; }
+.dbx-tab.on button { font-weight: 600; }
+.dbx-tab button:first-child span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbx-tab .dbx-x { width: 20px; padding: 0; color: var(--fp-muted); }
+.dbx-plus { height: 30px; width: 30px; margin-bottom: 2px; padding: 0; border: 0; background: transparent; color: var(--fp-text-2); font-size: 16px; }
+.dbx-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--fp-border); flex-wrap: wrap; flex: none; }
+.dbx-bar h2 { font-size: 14px; margin: 0; }
+.dbx-seg { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--fp-sunken); border: 1px solid var(--fp-border); }
+.dbx-seg button { height: 24px; padding: 0 12px; border: 0; border-radius: 6px; background: transparent; color: var(--fp-text-2); }
+.dbx-seg button[aria-selected="true"] { background: var(--fp-card); color: var(--fp-text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.dbx-sep { width: 1px; height: 20px; background: var(--fp-border); }
+.dbx-chip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 2px 0 10px; border-radius: 6px; background: var(--fp-selected); font-size: 12px; }
+.dbx-chip button { width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--fp-text-2); }
+.dbx-body { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.dbx-scroll { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 14px; }
+.dbx-sql { flex: none; height: 210px; resize: vertical; border: 0; border-bottom: 1px solid var(--fp-border); border-radius: 0; padding: 12px 14px; background: var(--fp-bg); color: var(--fp-text);
+  font: 13px/1.7 'Fira Code', ui-monospace, monospace; font-variant-ligatures: none; outline: none; }
+.dbx-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--fp-text-2); text-align: center; }
+.dbx-empty b { font-size: 15px; color: var(--fp-text); }
+.dbx-pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--fp-sunken); border: 1px solid var(--fp-border); font: 12px/1.6 'Fira Code', ui-monospace, monospace; white-space: pre-wrap; max-height: 320px; overflow: auto; }
+.dbx-msgs { flex: 1; overflow: auto; padding: 12px 14px; font: 12px/1.7 'Fira Code', ui-monospace, monospace; }
+.dbx-msgs .bad { color: var(--fp-error); }
+details.dbx-menu { position: relative; border: 0; background: transparent; }
+details.dbx-menu > summary { height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--fp-border); background: var(--fp-card); font-size: 12px; font-weight: 600; display: flex; align-items: center; }
+details.dbx-menu > summary::before { display: none; }
+details.dbx-menu > div { position: absolute; right: 0; top: 34px; z-index: 20; min-width: 200px; padding: 5px !important; border-radius: 10px; border: 1px solid var(--fp-border); background: var(--fp-card); box-shadow: 0 12px 32px rgba(0,0,0,.35); display: flex; flex-direction: column; }
+details.dbx-menu > div button { justify-content: flex-start; border: 0; background: transparent; font-weight: 400; height: 30px; }
+details.dbx-menu > div button:hover { background: var(--fp-hover); }
+.dbx-note { margin: 8px 12px 0; }
 </style>`;
 
 const btn = (action, label, extra = '') => `<button data-action="${esc(action)}" ${extra}>${label}</button>`;
 const icon = (name) => `<i data-icon="${name}"></i>`;
-const notice = (n) => (n ? `<div class="fp-notice ${n.kind === 'error' ? 'error' : n.kind === 'ok' ? 'ok' : ''}">${esc(n.text)}</div>` : '');
+const notice = (n) => (n ? `<div class="fp-notice ${n.kind === 'error' ? 'error' : n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : ''}">${esc(n.text)}</div>` : '');
 
 function engineLabel(e) {
   return { mysql: 'MySQL / MariaDB', mariadb: 'MariaDB', postgres: 'PostgreSQL', sqlite: 'SQLite' }[e.engine] || e.engine;
@@ -567,194 +735,200 @@ async function serverName(id) {
   return (list.find((s) => s.id === id) || {}).name || 'a saved server';
 }
 
-function gridHtml(columns, rows, opts = {}) {
-  if (!columns.length) return `<div class="fp-empty">${opts.empty || 'No rows'}</div>`;
-  const shown = columns.map((c, i) => ({ c, i })).filter(({ c }) => c.name !== '__rowid');
-  const head = shown
-    .map(({ c }) => {
-      if (!opts.sortable) return `<th title="${esc(c.type)}">${esc(c.name)}</th>`;
-      const on = opts.sort === c.name;
-      return `<th title="${esc(c.type)}"><button data-action="sort:${esc(c.name)}">${esc(c.name)}${on ? (opts.dir === 'DESC' ? ' ▼' : ' ▲') : ''}</button></th>`;
-    })
-    .join('');
-  const body = rows
-    .map((r, ri) => {
-      const cells = shown
-        .map(({ i }) => {
-          const t = cellText(r[i]);
-          const full = typeof r[i] === 'string' ? r[i].slice(0, 2000) : t.text;
-          return `<td class="${t.kind}" title="${esc(full)}">${esc(t.text)}</td>`;
-        })
-        .join('');
-      const acts = opts.editable ? `<td class="act">${btn(`edit:${ri}`, icon('Pencil'), 'title="Edit this row"')}${btn(`delete:${ri}`, icon('Trash2'), `class="danger" title="Delete this row" data-confirm="Delete this row?${opts.production ? ' This database is on a production server.' : ''}" data-confirm-label="Delete"`)}</td>` : '';
-      return `<tr>${acts}${cells}</tr>`;
-    })
-    .join('');
-  return `<div class="fp-table-box db-grid"><table><thead><tr>${opts.editable ? '<th></th>' : ''}${head}</tr></thead><tbody>${body}</tbody></table></div>`;
-}
+const initials = (s) => String(s || '?').replace(/[^A-Za-z0-9 ]/g, ' ').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'DB';
+const shortCount = (n) => (n === null || n === undefined ? '' : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
-function editForm(d, columns, row, v, production) {
-  const isNew = v.edit === 'new';
-  const fields = d.columns
-    .map((c) => {
-      const i = columns.findIndex((x) => x.name === c.name);
-      const val = isNew ? null : row[i];
-      const big = val !== null && typeof val === 'object';
-      const text = val === null || big ? '' : typeof val === 'boolean' ? (val ? 'true' : 'false') : String(val);
-      const multiline = !big && (text.length > 80 || text.includes('\n') || /text|json/i.test(c.type));
-      const input = big
-        ? `<span class="fp-muted">${esc(cellText(val).text)}: change it with SQL</span>`
-        : multiline
-          ? `<textarea name="f:${esc(c.name)}" rows="3">${esc(text)}</textarea>`
-          : `<input name="f:${esc(c.name)}" value="${esc(text)}" placeholder="${isNew && (c.auto || (c.def !== null && c.def !== undefined)) ? esc(c.auto ? 'automatic' : `default: ${c.def}`) : ''}">`;
-      const nullBox = c.nullable && !big ? `<label class="fp-check"><input type="checkbox" name="n:${esc(c.name)}" ${val === null && !isNew ? 'checked' : ''}> NULL</label>` : '<span></span>';
-      return `<div><div>${esc(c.name)}</div><div class="t">${esc(c.type)}${c.key === 'PRI' ? ' · key' : ''}</div></div>${input}${nullBox}`;
-    })
-    .join('');
-  return `<div class="fp-card"><div class="fp-between"><div class="fp-card-title">${isNew ? 'New row' : 'Edit row'}</div>${btn('edit-cancel', 'Cancel')}</div>
-  ${isNew ? '<p class="fp-hint">Empty fields are left out, so their default applies.</p>' : ''}
-  <div class="db-form">${fields}</div>
-  <div class="fp-row" style="margin-top:10px">${btn(isNew ? 'insert-row' : 'save-row', isNew ? 'Add the row' : 'Save', `class="primary"${production ? ' data-confirm="This database is on a production server. Save the change?" data-confirm-label="Save"' : ''}`)}</div></div>`;
+/** The table's name without the site's prefix (wp_), when every table has it. */
+function prefixOf(list) {
+  const names = list.map((t) => t.name);
+  const m = names.length > 2 && names[0].match(/^([a-z0-9]+_)/i);
+  return m && names.every((n) => n.startsWith(m[1])) ? m[1] : '';
 }
 
 async function renderBrowser(ctx) {
-  const id = ctx && ctx.state && ctx.state.db;
-  const list = await entries();
-  const e = list.find((x) => x.id === id);
-  if (!e) return `<div class="fp-empty">This database is no longer saved in Database explorer.</div>`;
-  const v = viewOf(e.id);
-  const engine = engineOf(e);
-  let o;
-  try {
-    o = await connect(e);
-  } catch (err) {
-    return `${STYLE}<div class="fp-stack"><div class="db-head"><h2>${esc(e.name)}</h2><span class="fp-badge">${esc(engineLabel(e))}</span></div>
-      <div class="fp-notice error">${esc(err.message || err)}</div>
-      ${e.via ? `<p class="fp-hint">It is reached through ${esc(await serverName(e.via))}: is that connection's login still right, and is the database at ${esc(e.host || '127.0.0.1')}:${esc(e.port || (engine === 'postgres' ? 5432 : 3306))} as the server sees it?</p>` : ''}
-      <div class="fp-row">${btn('retry', 'Try again', 'class="primary"')}${btn('edit-entry', 'Change its settings')}</div>
-      ${v.editing ? await entryForm(e) : ''}</div>`;
-  }
-  const info = o.info;
-  // Where its tables are: the database (MySQL) or schema (PostgreSQL).
-  if (v.places === null) {
-    v.places = await containers(e).catch(() => []);
-    if (engine === 'mysql') v.where = v.where || e.database || v.places[0] || null;
-    if (engine === 'postgres') v.where = v.where || (v.places.includes('public') ? 'public' : v.places[0]) || 'public';
-  }
-  if (v.list === null) v.list = engine === 'sqlite' || v.where ? await tables(e, v.where).catch((err) => ((v.note = { kind: 'error', text: err.message }), [])) : [];
-  const prod = info.production;
-  const head = `<div class="db-head"><h2>${esc(e.name)}</h2><span class="fp-badge">${esc(info.server)}</span>${info.tunnel ? `<span class="fp-badge">${icon('Waypoints')} through ${esc(await serverName(e.via))}</span>` : ''}${prod ? '<span class="fp-badge warn">production</span>' : ''}
-    <span class="fp-spacer"></span>
-    ${btn('mode:sql', `${icon('Code2')} SQL`)}${btn('mode:replace', `${icon('Replace')} Find and replace`)}${btn('backup', `${icon('Archive')} Back up`)}${btn('import', `${icon('Upload')} Import`, prod ? 'data-confirm="This database is on a production server. Import a file into it?"' : '')}${e.connection ? btn('save-back', `${icon('CloudUpload')} Save to server`, 'title="Put the changed copy back on the server" data-confirm="Replace the file on the server with this copy?"') : ''}${btn('refresh', icon('RefreshCw'), 'title="Read again"')}</div>`;
+  const state = (ctx && ctx.state) || {};
+  const list = await wsEntries(state);
+  const key = wsKey(state);
+  const ws = wsOf(key);
+  const server = state.server || (list[0] && list[0].via) || null;
+  const serverLabel = server ? await serverName(server) : list[0] ? list[0].name : 'Database';
+  if (!list.length && !server) return `${STYLE}<div class="fp-fill"><div class="dbx-empty"><b>This database is no longer saved</b><span>Open it again from the Databases panel.</span></div></div>`;
+  if (ws.nodes === null) await loadNodes(ws, list);
+  const first = (ws.nodes || []).find((n) => !n.error);
+  const info = first && opened.get(first.entry.id) ? opened.get(first.entry.id).info : null;
+  const production = !!(info && info.production);
 
-  const picker =
-    engine === 'sqlite'
-      ? ''
-      : `<select name="where" data-action="where">${(v.places || []).map((p) => `<option value="${esc(p)}" ${p === v.where ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`;
-  const side = `<div class="db-side">${picker}<input type="search" placeholder="Filter tables" data-filter="tables">
-    <div class="db-tables">${
-      v.list.length
-        ? v.list
-            .map((t, i) => `<button data-action="table:${i}" data-filter-item="tables" class="${v.table && v.table.name === t.name && (v.table.db || v.table.schema || '') === (t.db || t.schema || '') ? 'on' : ''}"><span class="n">${t.type === 'view' ? icon('Eye') + ' ' : ''}${esc(t.name)}</span><span class="c">${t.rows !== null ? '~' + Number(t.rows).toLocaleString('en') : ''}</span></button>`)
-            .join('')
-        : `<div class="fp-empty">${engine === 'mysql' && !v.where ? 'Choose a database' : 'No tables'}</div>`
-    }</div>${engine !== 'sqlite' ? btn('new-container', `${icon('Plus')} New ${engine === 'mysql' ? 'database' : 'schema'}`) : ''}</div>`;
-
-  let main = '';
-  try {
-    main = await renderMain(e, v, prod);
-  } catch (err) {
-    main = `<div class="fp-notice error">${esc(err.message || err)}</div>`;
+  // Left: the databases, each opening into its tables.
+  let tree = '';
+  for (const n of ws.nodes || []) {
+    const open = !!ws.expanded[n.key];
+    const tbls = open && !n.error ? await nodeTables(ws, n) : [];
+    const prefix = prefixOf(tbls);
+    tree += `<button class="dbx-db${ws.current === n.key ? ' cur' : ''}${n.error ? ' err' : ''}" data-action="node:${esc(n.key)}" aria-expanded="${open}">
+      <span class="dbx-chev">${n.error ? '' : open ? '▾' : '▸'}</span><span class="dbx-dot"></span><span class="dbx-name">${esc(n.label)}</span><span class="dbx-count">${open && !n.error ? `${tbls.length}` : ''}</span></button>`;
+    if (n.error) tree += `<div class="dbx-err">${esc(n.error)} ${btn(`retry:${n.entry.id}`, 'Try again', 'class="dbx-ghost"')}</div>`;
+    for (let i = 0; i < tbls.length; i++) {
+      const t = tbls[i];
+      const on = ws.active === `${n.key}#${t.name}`;
+      tree += `<button class="dbx-t${on ? ' on' : ''}" data-action="open:${esc(n.key)}#${i}" data-filter-item="tables" data-filter-text="${esc(`${n.label} ${t.name}`)}" title="${esc(`${n.label}.${t.name}`)}"><span>${t.type === 'view' ? '◫ ' : ''}${esc(prefix ? t.name.slice(prefix.length) : t.name)}</span><span class="dbx-num">${shortCount(t.rows)}</span></button>`;
+    }
   }
-  return `${STYLE}<div class="fp-stack">${head}${notice(v.note)}<div class="db">${side}<div class="db-main">${main}</div></div></div>`;
-}
-
-async function renderMain(e, v, prod) {
-  const engine = engineOf(e);
-  if (v.mode === 'sql') return renderSql(e, v, prod);
-  if (v.mode === 'replace') return renderReplace(e, v, prod);
-  if (!v.table) {
-    const total = v.list.reduce((n, t) => n + (t.size || 0), 0);
-    return `<div class="fp-card"><div class="fp-card-title">${esc(v.where || e.name)}</div>
-      <p class="fp-hint">${plural(v.list.filter((t) => t.type === 'table').length, 'table')}${v.list.some((t) => t.type === 'view') ? `, ${plural(v.list.filter((t) => t.type === 'view').length, 'view')}` : ''}${total ? `, ${size(total)}` : ''}. Choose a table on the left, or write SQL.</p></div>`;
+  let found = '';
+  if (server) {
+    if (ws.found === null) found = `<div class="dbx-cap">Also on this server</div>${btn('scan', `${icon('Search')} Look for other sites’ databases`, 'class="dbx-ghost" style="justify-content:flex-start"')}`;
+    else if (ws.found.length) {
+      found = `<div class="dbx-cap">Also on this server</div>${ws.found
+        .map((f, i) => `<div class="dbx-found"><span><b>${esc(f.found.database || f.found.file || '?')}</b><small title="${esc(f.path)}">${esc(f.found.kind)} · ${esc(f.path)}</small></span>${btn(`found:${i}`, 'Open', `title="Use the login in ${esc(f.path)}"`)}</div>`)
+        .join('')}<span class="fp-muted" style="font-size:11px;padding:4px 6px">Found in the sites’ settings files. Each has its own login.</span>`;
+    } else found = `<div class="dbx-cap">Also on this server</div><span class="fp-muted" style="font-size:11.5px;padding:2px 6px">No other sites’ databases found.</span>`;
   }
-  const d = await currentTable(e, v);
-  const t = v.table;
-  const tabs = `<div class="fp-tabs" style="min-width:200px">${btn('mode:data', 'Rows', `aria-selected="${v.mode === 'data'}"`)}${btn('mode:structure', 'Structure', `aria-selected="${v.mode === 'structure'}"`)}</div>`;
-  const title = `<div class="db-head"><h2 class="fp-truncate">${t.type === 'view' ? icon('Eye') + ' ' : ''}${esc(t.name)}</h2>${t.rows !== null ? `<span class="fp-muted">~${Number(t.rows).toLocaleString('en')} rows${t.size ? `, ${size(t.size)}` : ''}</span>` : ''}<span class="fp-spacer"></span>${tabs}</div>`;
-  if (v.mode === 'structure') {
-    const cols = d.columns.map((c) => `<tr><td>${esc(c.name)}${c.key === 'PRI' ? ' <span class="fp-badge">key</span>' : ''}</td><td class="fp-mono">${esc(c.type)}</td><td>${c.nullable ? 'yes' : 'no'}</td><td class="fp-mono">${c.def === null || c.def === undefined ? '' : esc(c.def)}</td><td>${esc(c.extra)}</td></tr>`).join('');
-    const idx = d.indexes.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.unique ? 'unique' : ''}</td><td class="fp-mono">${esc(i.columns.join(', ') || i.def || '')}</td></tr>`).join('');
-    return `${title}<div class="fp-table-box"><table><thead><tr><th>Column</th><th>Type</th><th>Empty (NULL)</th><th>Default</th><th></th></tr></thead><tbody>${cols}</tbody></table></div>
-      ${d.indexes.length ? `<div class="fp-card-title">Indexes</div><div class="fp-table-box"><table><tbody>${idx}</tbody></table></div>` : ''}
-      ${d.create ? `<div class="fp-card"><div class="fp-between"><div class="fp-card-title">How it is made</div>${btn('create-to-sql', 'Open in SQL')}</div><pre class="db-pre fp-mono">${esc(d.create)}</pre></div>` : ''}
-      <div class="fp-row">${btn('export:sql-structure', `${icon('Download')} Back up this ${t.type === 'view' ? 'view' : 'table'}`)}${t.type !== 'view' ? btn('drop-table', `${icon('Trash2')} Delete the table`, `class="danger" data-confirm="Delete the table ${esc(t.name)} and all its rows? This cannot be undone.${prod ? ' This database is on a production server.' : ''}" data-confirm-label="Delete it"`) : ''}${t.type !== 'view' ? btn('empty-table', 'Empty it', `data-confirm="Remove every row of ${esc(t.name)}?${prod ? ' This database is on a production server.' : ''}" data-confirm-label="Empty it" class="danger"`) : ''}</div>`;
-  }
-  const rows = await loadRows(e, v);
-  v.shown = rows;
-  const editable = t.type !== 'view' && d.pk.length > 0;
-  const editing = v.edit !== null ? editForm(d, rows.columns.length ? rows.columns : d.columns.map((c) => ({ name: c.name, type: c.type })), v.edit === 'new' ? [] : rows.rows[v.edit] || [], v, prod) : '';
-  const tools = `<div class="fp-row">
-    <input type="search" name="search" value="${esc(v.search)}" placeholder="Search all columns" style="flex:1;min-width:140px">
-    <input name="filter" value="${esc(v.filter)}" placeholder="WHERE …  e.g. id > 100" class="fp-mono" style="flex:1;min-width:140px">
-    ${btn('apply', 'Show', 'class="primary"')}${v.search || v.filter ? btn('clear', 'Clear') : ''}
-    ${editable ? btn('new-row', `${icon('Plus')} Row`) : ''}
+  const side = `<div class="dbx-side">
+    <div class="dbx-head"><span class="dbx-badge" aria-hidden="true">${esc(initials(serverLabel))}</span><span class="dbx-head-text"><b>${esc(serverLabel)}</b><span>${esc(info ? `${info.server}${info.tunnel ? ' · through SSH' : ''}` : 'Not connected')}</span></span>${production ? '<span class="fp-badge warn">prod</span>' : ''}${btn('refresh-all', icon('RefreshCw'), 'class="dbx-ghost" title="Read again" aria-label="Read again"')}</div>
+    <div class="dbx-find"><input type="search" placeholder="Find a table" data-filter="tables" aria-label="Find a table">${btn('new-query', '+ SQL', 'title="New SQL tab"')}</div>
+    <div class="dbx-tree"><div class="dbx-cap" style="display:flex;align-items:center">Databases<span style="flex:1"></span>${btn('tool:add', '+', 'class="dbx-ghost" style="width:auto;height:22px;padding:0 8px" title="Add a database" aria-label="Add a database"')}</div>${tree || '<span class="fp-muted" style="padding:4px 6px">None yet.</span>'}${found}</div>
+    <div class="dbx-foot">${btn('tool:backup', 'Back up')}${btn('tool:import', 'Import', production ? 'data-confirm="This is a production server. Import a file into it?"' : '')}${btn('tool:replace', 'Find and replace')}</div>
   </div>`;
-  const exportRow = `<span class="fp-row">${icon('Download')}<span class="fp-muted">Export</span>${btn('export:csv', 'CSV', 'title="These rows (all pages) as CSV"')}${btn('export:json', 'JSON', 'title="These rows (all pages) as JSON"')}${btn('export:sql', 'SQL', 'title="These rows (all pages) as INSERT statements"')}</span>`;
-  const pager = `<div class="fp-between"><span class="fp-muted">${rows.rows.length ? `Rows ${(v.page * v.size + 1).toLocaleString('en')}–${(v.page * v.size + rows.rows.length).toLocaleString('en')}` : 'No rows'}${!editable && t.type !== 'view' ? ' · no primary key: change rows with SQL' : ''}</span><span class="fp-row"><select name="size" data-action="size" style="width:auto">${PAGE_SIZES.map((n) => `<option value="${n}" ${n === v.size ? 'selected' : ''}>${n} a page</option>`).join('')}</select>${btn('page:prev', '‹ Back', v.page === 0 ? 'disabled' : '')}${btn('page:next', 'Next ›', rows.more ? '' : 'disabled')}</span></div>`;
-  return `${title}${tools}${exportRow}${editing}${gridHtml(rows.columns, rows.rows, { sortable: true, sort: v.sort, dir: v.dir, editable, production: prod, empty: v.search || v.filter ? 'No rows match' : 'This table is empty' })}${pager}`;
-}
 
-function renderSql(e, v, prod) {
-  const results = (v.results || [])
-    .map((r, i) => {
-      if (r.error) return `<div class="fp-notice error">${esc(r.error)}</div>`;
-      if (r.columns.length) {
-        const more = r.truncated ? ` (showing ${plural(r.rows.length, 'row')} of ${r.rowCount >= SQL_ROWS * 20 ? 'many' : r.rowCount.toLocaleString('en')}: add LIMIT, or export)` : '';
-        return `<div class="fp-between"><span class="fp-muted">Result ${i + 1}: ${plural(r.rowCount, 'row')}${more}</span>${btn(`export-result:${i}`, `${icon('Download')} Export`, 'title="Run it again into a CSV file (all rows)"')}</div>${gridHtml(r.columns, r.rows, {})}`;
-      }
-      return `<div class="fp-notice ok">Statement ${i + 1}: ${plural(r.rowsAffected, 'row')} changed${r.lastInsertId ? `, new id ${r.lastInsertId}` : ''}.</div>`;
+  // Right: the tabs.
+  const tabs = ws.tabs
+    .map((t) => {
+      const n = nodeOf(ws, t.node);
+      const other = n && ws.nodes.filter((x) => !x.error).length > 1 ? `${n.label} › ` : '';
+      const label = t.kind === 'table' ? `${other}${t.table.name}` : t.label;
+      const ic = t.kind === 'table' ? (t.table.type === 'view' ? '◫' : '▦') : t.kind === 'query' ? '⌘' : '⚙';
+      return `<div class="dbx-tab${ws.active === t.id ? ' on' : ''}"><button role="tab" aria-selected="${ws.active === t.id}" data-action="tab:${esc(t.id)}" title="${esc(label)}"><span aria-hidden="true" style="color:var(--fp-muted)">${ic}</span> <span>${esc(label)}</span></button><button class="dbx-x" data-action="close:${esc(t.id)}" aria-label="Close ${esc(label)}">×</button></div>`;
     })
     .join('');
-  const hist = v.history.length
-    ? `<div class="fp-card"><div class="fp-card-title">Recent</div><ul class="fp-list">${v.history.map((h, i) => `<li><button class="fp-item" data-action="history:${i}"><span class="fp-item-main fp-mono fp-truncate">${esc(h.replace(/\s+/g, ' ').slice(0, 160))}</span></button></li>`).join('')}</ul></div>`
-    : '';
-  const back = v.table ? btn('mode:data', `‹ ${esc(v.table.name)}`) : '';
-  return `<div class="db-head">${back}<h2>SQL</h2><span class="fp-muted">${esc(engineOf(e) === 'mysql' && v.where ? `in ${v.where}` : '')}</span></div>
-    <textarea class="db-sql" name="sql" spellcheck="false" placeholder="SELECT * FROM … LIMIT 100">${esc(v.sql)}</textarea>
-    <div class="fp-row">${btn('run-sql', `${icon('Play')} Run`, 'class="primary"')}<span class="fp-hint">Several statements run one after another; each gives a result. Results show up to ${SQL_ROWS} rows.</span></div>
-    ${v.pending ? `<div class="fp-notice warn">${icon('TriangleAlert')}<span>This SQL changes data on a production server. ${btn('run-sql-anyway', 'Run it on production', 'class="danger"')}</span></div>` : ''}
-    ${results}${hist}`;
+  const tab = ws.tabs.find((t) => t.id === ws.active) || null;
+  let main = '';
+  let grids = {};
+  try {
+    if (!tab) main = `<div class="dbx-empty"><b>Nothing open</b><span>Choose a table on the left, or open an SQL tab.</span>${btn('new-query', '+ New SQL tab', 'class="primary"')}</div>`;
+    else if (tab.kind === 'table') ({ main, grids } = await drawTableTab(ws, tab, production));
+    else if (tab.kind === 'query') ({ main, grids } = drawQueryTab(ws, tab, production));
+    else if (tab.kind === 'replace') main = drawReplaceTab(ws, tab, production);
+    else if (tab.kind === 'add') main = `<div class="dbx-scroll">${await entryForm(null, server)}</div>`;
+  } catch (err) {
+    main = `<div class="dbx-empty"><b>Could not show it</b><span>${esc(err.message || err)}</span>${btn('reload-tab', 'Try again')}</div>`;
+  }
+  const html = `${STYLE}<div class="fp-fill"><div class="dbx">${side}<div class="dbx-main"><div class="dbx-tabs" role="tablist" aria-label="Open tables and queries">${tabs}${btn('new-query', '+', 'class="dbx-plus" aria-label="New SQL tab" title="New SQL tab"')}</div>${ws.note ? `<div class="dbx-note">${notice(ws.note)}</div>` : ''}<div class="dbx-body">${main}</div></div></div></div>`;
+  return { html, grids };
 }
 
-function renderReplace(e, v, prod) {
-  const prefix = e.prefix || '';
-  const rep = v.replaceReport;
+async function drawTableTab(ws, tab, production) {
+  const n = nodeOf(ws, tab.node);
+  if (!n) throw new Error('That database is not open anymore');
+  const e = n.entry;
+  const engine = engineOf(e);
+  if (!tab.desc) tab.desc = await describe(e, tab.table);
+  const d = tab.desc;
+  const isTable = tab.table.type !== 'view';
+  const editable = isTable && d.pk.length > 0;
+  const chips = tab.filters.map((f, i) => `<span class="dbx-chip">${esc(f.raw ? f.raw : `${f.column} ${f.isNull ? 'is NULL' : `= ${f.value}`}`)}${btn(`unfilter:${i}`, '×', `aria-label="Remove filter"`)}</span>`).join('');
+  const head = `<div class="dbx-bar"><h2>${esc(tab.table.name)}</h2>
+    <div class="dbx-seg" role="tablist" aria-label="View">${btn('view:data', 'Data', `role="tab" aria-selected="${tab.view === 'data'}"`)}${btn('view:structure', 'Structure', `role="tab" aria-selected="${tab.view === 'structure'}"`)}</div>
+    ${tab.view === 'data' ? `<span class="dbx-sep"></span><input type="search" name="search" value="${esc(tab.search)}" placeholder="Search rows" data-submit="search" style="width:190px" aria-label="Search rows">${chips}${btn('filter-open', '+ Filter')}` : ''}
+    <span style="flex:1"></span>
+    ${tab.view === 'data' ? `<details class="dbx-menu"><summary>Export</summary><div>${btn('export:csv', 'CSV (Excel)')}${btn('export:json', 'JSON')}${btn('export:sql', 'SQL INSERTs')}</div></details>` : ''}
+    ${btn('reload-tab', icon('RefreshCw'), 'title="Read again" aria-label="Read again"')}</div>`;
+  const filterRow = tab.filterOpen
+    ? `<div class="dbx-bar"><label class="fp-muted" for="fcol">Show rows where</label><select id="fcol" name="fcol">${d.columns.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('')}</select>
+      <select name="fop" aria-label="How"><option value="=">is</option><option value="contains">contains</option><option value="null">is NULL</option><option value="raw">SQL condition…</option></select>
+      <input name="fval" placeholder="value" data-submit="filter-add" style="flex:1;max-width:320px" aria-label="Value">${btn('filter-add', 'Add', 'class="primary"')}${btn('filter-open', 'Cancel')}</div>`
+    : '';
+  if (tab.view === 'structure') {
+    const cols = d.columns.map((c) => `<tr><td>${esc(c.name)}${c.key === 'PRI' ? ' <span class="fp-badge">key</span>' : ''}</td><td class="fp-mono">${esc(c.type)}</td><td>${c.nullable ? 'yes' : 'no'}</td><td class="fp-mono">${c.def === null || c.def === undefined ? '' : esc(c.def)}</td><td>${esc(c.extra)}</td></tr>`).join('');
+    const idx = d.indexes.map((i) => `<tr><td>${esc(i.name)}</td><td>${i.unique ? 'unique' : ''}</td><td class="fp-mono">${esc(i.columns.join(', ') || i.def || '')}</td></tr>`).join('');
+    return {
+      main: `${head}<div class="dbx-scroll"><div class="fp-table-box"><table><thead><tr><th>Column</th><th>Type</th><th>Empty (NULL)</th><th>Default</th><th></th></tr></thead><tbody>${cols}</tbody></table></div>
+        ${d.indexes.length ? `<h3>Indexes</h3><div class="fp-table-box"><table><tbody>${idx}</tbody></table></div>` : ''}
+        ${d.create ? `<div class="fp-between"><h3>How it is made</h3>${btn('create-to-sql', 'Open in an SQL tab')}</div><pre class="dbx-pre">${esc(d.create)}</pre>` : ''}
+        <div class="fp-row">${btn('tool:backup-table', 'Back up this table')}${isTable ? btn('empty-table', 'Empty it', `class="danger" data-confirm="Remove every row of ${esc(tab.table.name)}?${production ? ' This is a production server.' : ''}" data-confirm-label="Empty it"`) + btn('drop-table', 'Delete the table', `class="danger" data-confirm="Delete the table ${esc(tab.table.name)} and all its rows? This cannot be undone.${production ? ' This is a production server.' : ''}" data-confirm-label="Delete it"`) : ''}</div></div>`,
+      grids: {},
+    };
+  }
+  const rows = await loadRows(e, tab, d);
+  tab.shown = rows;
+  const hidden = rows.columns.map((c) => c.name === '__rowid');
+  const gridCols = rows.columns.filter((_, i) => !hidden[i]);
+  tab.gridCols = gridCols.map((c) => c.name);
+  const typeOf = (name) => (d.columns.find((c) => c.name === name) || {}).type;
+  const from = tab.page * tab.size + 1;
+  const pager = `<div class="dbx-bar" style="border-bottom:0;border-top:1px solid var(--fp-border);padding:6px 12px"><span class="fp-muted">${rows.rows.length ? `Rows ${from.toLocaleString('en')}–${(from + rows.rows.length - 1).toLocaleString('en')}${tab.table.rows !== null && !tab.search && !tab.filters.length ? ` of ~${Number(tab.table.rows).toLocaleString('en')}` : ''}` : ''}${!editable && isTable ? ' · no primary key: change rows with SQL' : !isTable ? ' · a view: read only' : ''}</span><span style="flex:1"></span>
+    <select name="size" data-action="size" style="width:auto" aria-label="Rows a page">${PAGE_SIZES.map((x) => `<option value="${x}" ${x === tab.size ? 'selected' : ''}>${x} a page</option>`).join('')}</select>${btn('page:prev', '‹', `aria-label="Earlier rows" ${tab.page === 0 ? 'disabled' : ''}`)}${btn('page:next', '›', `aria-label="Later rows" ${rows.more ? '' : 'disabled'}`)}</div>`;
+  const grid = {
+    columns: gridCols.map((c) => {
+      const type = typeOf(c.name) || c.type;
+      return { name: c.name, type, key: d.pk.includes(c.name), mono: /date|time|json|char\(36\)|uuid/i.test(type || '') };
+    }),
+    rows: rows.rows.map((r) => r.filter((_, i) => !hidden[i])),
+    version: `${tab.id}:${tab.loads}`,
+    editable,
+    insert: isTable,
+    delete: editable,
+    sort: tab.sort ? { column: tab.gridCols.indexOf(tab.sort.column), dir: tab.sort.dir } : null,
+    firstRow: from,
+    empty: tab.search || tab.filters.length ? 'No rows match.' : 'This table is empty. Right-click → Add a row.',
+    preview: tab.preview,
+    confirmSave: production ? `${tab.table.name} is on a production server. Save the changes?` : null,
+    filterable: true,
+    status: `${tab.table.rows !== null ? `~${Number(tab.table.rows).toLocaleString('en')} rows · ` : ''}${engineLabel(e)}`,
+  };
+  return { main: `${head}${filterRow}<fp-grid data-grid="rows"></fp-grid>${pager}`, grids: { rows: grid } };
+}
+
+function drawQueryTab(ws, tab, production) {
+  const okNodes = (ws.nodes || []).filter((x) => !x.error);
+  const pick = okNodes.length > 1 ? `<label class="fp-muted" for="qnode">in</label><select id="qnode" name="qnode" data-action="qnode" style="width:auto">${okNodes.map((x) => `<option value="${esc(x.key)}" ${x.key === tab.node ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>` : `<span class="fp-muted">in <b class="fp-mono" style="color:var(--fp-text)">${esc((nodeOf(ws, tab.node) || {}).label || '')}</b></span>`;
+  const results = tab.results || [];
+  const which = results.length ? Math.min(tab.resultIdx, results.length) : 0;
+  const segs = results.length ? `<div class="dbx-seg" role="tablist" aria-label="Results">${results.map((r, i) => btn(`result:${i}`, results.length > 1 ? `Result ${i + 1}` : 'Result', `role="tab" aria-selected="${which === i}"`)).join('')}${btn(`result:${results.length}`, 'Messages', `role="tab" aria-selected="${which === results.length}"`)}</div>` : '';
+  let out = '';
+  const grids = {};
+  if (tab.ran && results.length && which < results.length) {
+    const r = results[which];
+    const so = tab.sort[which];
+    let rows = r.rows;
+    if (so) rows = [...rows].sort((a, b) => { const x = a[so.column], y = b[so.column]; return (x === y ? 0 : x === null ? -1 : y === null ? 1 : x > y ? 1 : -1) * (so.dir === 'desc' ? -1 : 1); });
+    grids.result = { columns: r.columns.map((c) => ({ name: c.name, type: c.type })), rows, version: `${tab.id}:${tab.ran}:${which}`, sort: so || null, empty: 'No rows.', status: `${plural(r.rowCount, 'row')}${r.truncated ? ` (showing ${r.rows.length}: add LIMIT, or export)` : ''}` };
+    out = `<fp-grid data-grid="result"></fp-grid>`;
+  } else if (tab.ran) {
+    out = `<div class="dbx-msgs">${tab.messages.map((m) => `<div class="${m.bad ? 'bad' : ''}">${esc(m.text)}</div>`).join('')}</div>`;
+  } else out = `<div class="dbx-empty"><span>Write SQL above and press Run (Ctrl+Enter).</span></div>`;
+  const pending = tab.pending ? `<div class="dbx-note">${'<div class="fp-notice warn"><span>This SQL changes data on a production server.</span>' + btn('run-anyway', 'Run it on production', 'class="danger"') + '</div>'}</div>` : '';
+  return {
+    main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary"')}<span class="fp-muted" style="font-size:11.5px">Ctrl+Enter</span>${pick}<span style="flex:1"></span>${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}${segs}${results.length ? btn('export-result', 'Export CSV') : ''}</div>
+      <textarea class="dbx-sql" name="sql" data-submit="run" spellcheck="false" aria-label="SQL" placeholder="SELECT * FROM … LIMIT 100">${esc(tab.sql)}</textarea>${pending}${out}`,
+    grids,
+  };
+}
+
+function drawReplaceTab(ws, tab, production) {
+  const n = nodeOf(ws, tab.node);
+  const e = n ? n.entry : null;
+  const prefix = (e && e.prefix) || prefixOf(ws.tables[tab.node] || []);
+  const rep = tab.report;
   const report = rep
     ? `<div class="fp-card"><div class="fp-card-title">${rep.dry ? 'Found' : 'Replaced'}: ${plural(rep.total, 'value')} in ${plural(rep.tables.filter((t) => t.count).length, 'table')}</div>
-      <div class="fp-table-box"><table><tbody>${rep.tables
-        .filter((t) => t.count || t.skipped)
-        .map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${t.count ? t.count.toLocaleString('en') : ''}</td><td class="fp-muted">${esc(t.skipped || '')}</td></tr>`)
-        .join('')}</tbody></table></div></div>`
+      <div class="fp-table-box"><table><tbody>${rep.tables.filter((t) => t.count || t.skipped).map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${t.count ? t.count.toLocaleString('en') : ''}</td><td class="fp-muted">${esc(t.skipped || '')}</td></tr>`).join('')}</tbody></table></div></div>`
     : '';
-  return `<div class="db-head">${v.table ? btn('mode:data', `‹ ${esc(v.table.name)}`) : ''}<h2>Find and replace</h2></div>
-    <p class="fp-hint">Replaces text in every text column of the tables${engineOf(e) === 'mysql' ? ` of ${esc(v.where || '')}` : ''}, e.g. an old web address after moving a site. WordPress's serialized values (widgets, theme settings) keep working: their lengths are written again. Back up first.</p>
-    <div class="fp-field"><label>Find</label><input name="find" value="${esc(v.find)}" placeholder="http://old-site.test"></div>
-    <div class="fp-field"><label>Replace with</label><input name="repl" value="${esc(v.repl)}" placeholder="https://www.new-site.com"></div>
-    ${prefix ? `<label class="fp-check"><input type="checkbox" name="onlyPrefix" ${v.onlyPrefix ? 'checked' : ''}> Only tables starting with ${esc(prefix)}</label>` : ''}
-    <div class="fp-row">${btn('replace-dry', `${icon('Search')} Count first`)}${btn('replace-run', `${icon('Replace')} Replace`, `class="primary danger" data-confirm="Replace every “find” in the database? Back up first: this cannot be undone.${prod ? ' This database is on a production server.' : ''}" data-confirm-label="Replace"`)}</div>
-    ${report}`;
+  return `<div class="dbx-scroll" style="max-width:760px">
+    <h2 style="margin:0">Find and replace in ${esc(n ? n.label : '')}</h2>
+    <p class="fp-hint" style="margin:0">Replaces text in every text column, e.g. an old web address after moving a site. WordPress’s saved settings (widgets, theme options) keep working. Back up first.</p>
+    <div class="fp-field"><label for="find">Find</label><input id="find" name="find" value="${esc(tab.find || '')}" placeholder="http://old-site.test"></div>
+    <div class="fp-field"><label for="repl">Replace with</label><input id="repl" name="repl" value="${esc(tab.repl || '')}" placeholder="https://www.new-site.com"></div>
+    ${prefix ? `<label class="fp-check"><input type="checkbox" name="onlyPrefix" ${tab.onlyPrefix !== false ? 'checked' : ''}> Only tables starting with ${esc(prefix)}</label>` : ''}
+    <div class="fp-row">${btn('replace-dry', `${icon('Search')} Count first`)}${btn('replace-run', 'Replace', `class="primary danger" data-confirm="Replace every match in ${esc(n ? n.label : 'the database')}? Back up first: this cannot be undone.${production ? ' This is a production server.' : ''}" data-confirm-label="Replace"`)}</div>
+    ${report}</div>`;
 }
 
 /** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
-async function findReplace(e, v, dry) {
+async function findReplace(e, where, list, opts, dry) {
   const engine = engineOf(e);
-  const find = v.find;
+  const find = opts.find;
   if (!find) throw new Error('Write what to find');
-  const prefix = e.prefix || '';
-  const list = (v.list || []).filter((t) => t.type === 'table' && (!prefix || !v.onlyPrefix || t.name.startsWith(prefix)));
   const report = { dry, total: 0, tables: [] };
-  for (const t of list) {
+  for (const t of list.filter((x) => x.type === 'table' && (!opts.prefix || x.name.startsWith(opts.prefix)))) {
     const d = await describe(e, t);
     const cols = d.columns.filter((c) => isTextType(c.type)).map((c) => c.name);
     if (!cols.length) continue;
@@ -763,9 +937,8 @@ async function findReplace(e, v, dry) {
       report.tables.push({ name: t.name, count: 0, skipped: 'no one-column key: not searched' });
       continue;
     }
-    const like = engine === 'postgres' ? 'LIKE' : 'LIKE';
     const cast = (c) => (engine === 'postgres' ? `${qi(engine, c)}::text` : qi(engine, c));
-    const cond = cols.map((c) => `${cast(c)} ${like} ? ESCAPE '!'`).join(' OR ');
+    const cond = cols.map((c) => `${cast(c)} LIKE ? ESCAPE '!'`).join(' OR ');
     let last = null;
     let count = 0;
     for (;;) {
@@ -783,7 +956,7 @@ async function findReplace(e, v, dry) {
           const old = row[i + 1];
           if (typeof old !== 'string' || !old.includes(find)) return;
           count += old.split(find).length - 1;
-          const now = replaceIn(old, find, v.repl);
+          const now = replaceIn(old, find, opts.repl);
           if (now !== old) {
             sets.push(`${qi(engine, c)} = ?`);
             vals.push(now);
@@ -796,17 +969,350 @@ async function findReplace(e, v, dry) {
     report.total += count;
     report.tables.push({ name: t.name, count });
   }
+  void where;
   return report;
 }
+
+FilePilotAPI.registerPanel('browser', {
+  title: 'Database',
+  icon: 'Database',
+  render: renderBrowser,
+  async onAction(action, values, ctx) {
+    const state = (ctx && ctx.state) || {};
+    const ws = wsOf(wsKey(state));
+    const list = await wsEntries(state);
+    if (ws.nodes === null) await loadNodes(ws, list);
+    ws.note = null;
+    const say = (kind, text) => (ws.note = { kind, text });
+    const tab = ws.tabs.find((t) => t.id === ws.active) || null;
+    if (tab && tab.kind === 'query' && typeof values.sql === 'string') tab.sql = values.sql;
+    if (tab && tab.kind === 'replace') {
+      if (typeof values.find === 'string') tab.find = values.find;
+      if (typeof values.repl === 'string') tab.repl = values.repl;
+      if (typeof values.onlyPrefix === 'boolean') tab.onlyPrefix = values.onlyPrefix;
+    }
+    const i = action.indexOf(':');
+    const verb = i < 0 ? action : action.slice(0, i);
+    const arg = i < 0 ? '' : action.slice(i + 1);
+    const curNode = () => nodeOf(ws, (tab && tab.node) || ws.current) || (ws.nodes || []).find((n) => !n.error) || null;
+    try {
+      switch (verb) {
+        case 'node': {
+          const n = nodeOf(ws, arg);
+          if (!n) break;
+          if (n.error) {
+            ws.current = n.key;
+            break;
+          }
+          ws.expanded[n.key] = !(ws.expanded[n.key] && ws.current === n.key);
+          ws.current = n.key;
+          break;
+        }
+        case 'open': {
+          const [nodeKey, idx] = [arg.slice(0, arg.lastIndexOf('#')), Number(arg.slice(arg.lastIndexOf('#') + 1))];
+          const n = nodeOf(ws, nodeKey);
+          const t = n && (ws.tables[n.key] || [])[idx];
+          if (t) openTableTab(ws, n, t);
+          break;
+        }
+        case 'tab':
+          ws.active = arg;
+          if (ws.tabs.find((t) => t.id === arg)) ws.current = ws.tabs.find((t) => t.id === arg).node || ws.current;
+          break;
+        case 'close': {
+          const at = ws.tabs.findIndex((t) => t.id === arg);
+          ws.tabs = ws.tabs.filter((t) => t.id !== arg);
+          if (ws.active === arg) ws.active = (ws.tabs[Math.min(at, ws.tabs.length - 1)] || {}).id || null;
+          break;
+        }
+        case 'new-query': {
+          const n = curNode();
+          newQueryTab(ws, n ? n.key : null, n && engineOf(n.entry) === 'mysql' ? `SELECT *\nFROM ${(ws.tables[n.key] || [])[0] ? qi('mysql', ws.tables[n.key][0].name) : 'my_table'}\nLIMIT 100;` : 'SELECT 1;');
+          break;
+        }
+        case 'refresh-all': {
+          for (const e of list) {
+            const o = opened.get(e.id);
+            opened.delete(e.id);
+            if (o) await FilePilotAPI.db.close(o.handle).catch(() => {});
+          }
+          ws.nodes = null;
+          ws.tables = {};
+          for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
+          break;
+        }
+        case 'retry': {
+          const o = opened.get(arg);
+          opened.delete(arg);
+          if (o) await FilePilotAPI.db.close(o.handle).catch(() => {});
+          ws.nodes = null;
+          break;
+        }
+        case 'scan': {
+          const server = state.server || (list[0] && list[0].via);
+          if (!server) break;
+          const files = await FilePilotAPI.db.findConfigs(server);
+          const have = await entries();
+          ws.found = [];
+          for (const f of files) {
+            const found = parseSiteConfig(f.path.split('/').pop(), f.text);
+            if (!found || found.engine === 'sqlite' || !found.database) continue;
+            const host = isLocalHost(found.host) ? '127.0.0.1' : found.host;
+            const known = have.some((x) => x.via === server && (x.database || '') === found.database && (x.user || '') === found.user) || ws.found.some((x) => x.found.database === found.database && x.found.user === found.user);
+            if (!known) ws.found.push({ path: f.path, found: { ...found, host } });
+          }
+          say('ok', ws.found.length ? `Found ${plural(ws.found.length, 'more database')} on this server.` : 'No other sites’ databases found on this server.');
+          break;
+        }
+        case 'found': {
+          const f = (ws.found || [])[Number(arg)];
+          const server = state.server || (list[0] && list[0].via);
+          if (!f || !server) break;
+          const name = await serverName(server);
+          const e = await addEntry({ name: `${f.found.database} (${name})`, engine: f.found.engine, via: server, host: f.found.host, port: f.found.port || null, user: f.found.user, database: f.found.database, tls: 'prefer', prefix: f.found.prefix || '', from: f.path }, f.found.password);
+          ws.found = ws.found.filter((x) => x !== f);
+          ws.nodes = null;
+          await loadNodes(ws, await wsEntries(state));
+          const n = (ws.nodes || []).find((x) => x.entry.id === e.id && !x.error);
+          if (n) {
+            ws.expanded[n.key] = true;
+            ws.current = n.key;
+          }
+          break;
+        }
+        case 'view':
+          if (tab) tab.view = arg;
+          break;
+        case 'search':
+          if (tab) {
+            tab.search = String(values.search || '').trim();
+            tab.page = 0;
+            tab.loads += 1;
+          }
+          break;
+        case 'filter-open':
+          if (tab) tab.filterOpen = !tab.filterOpen;
+          break;
+        case 'filter-add': {
+          if (!tab) break;
+          const op = String(values.fop || '=');
+          const v = String(values.fval || '');
+          if (op === 'raw') {
+            if (!v.trim()) throw new Error('Write the condition, e.g. id > 100');
+            tab.filters.push({ raw: v.trim() });
+          } else if (op === 'null') tab.filters.push({ column: String(values.fcol), isNull: true });
+          else if (op === 'contains') {
+            const engine = engineOf(curNode().entry);
+            tab.filters.push({ raw: `${engine === 'postgres' ? `${qi(engine, String(values.fcol))}::text ILIKE` : `${qi(engine, String(values.fcol))} LIKE`} ${shownLiteral(likeAnywhere(v))} ESCAPE '!'` });
+          } else tab.filters.push({ column: String(values.fcol), value: v });
+          tab.filterOpen = false;
+          tab.page = 0;
+          tab.loads += 1;
+          break;
+        }
+        case 'unfilter':
+          if (tab) {
+            tab.filters.splice(Number(arg), 1);
+            tab.page = 0;
+            tab.loads += 1;
+          }
+          break;
+        case 'size':
+          if (tab) {
+            tab.size = PAGE_SIZES.includes(Number(values.size)) ? Number(values.size) : 100;
+            tab.page = 0;
+            tab.loads += 1;
+          }
+          break;
+        case 'page':
+          if (tab) {
+            tab.page = arg === 'prev' ? Math.max(0, tab.page - 1) : tab.page + 1;
+            tab.loads += 1;
+          }
+          break;
+        case 'reload-tab':
+          if (tab) {
+            tab.desc = null;
+            tab.loads = (tab.loads || 0) + 1;
+          }
+          break;
+        case 'grid-sort': {
+          if (!tab) break;
+          if (tab.kind === 'query') tab.sort[tab.resultIdx] = { column: Number(values.column), dir: values.dir === 'desc' ? 'desc' : 'asc' };
+          else {
+            tab.sort = { column: String(values.name), dir: values.dir === 'desc' ? 'desc' : 'asc' };
+            tab.page = 0;
+            tab.loads += 1;
+          }
+          break;
+        }
+        case 'grid-filter':
+          if (tab && tab.kind === 'table') {
+            tab.filters.push(values.isNull === 'true' ? { column: String(values.name), isNull: true } : { column: String(values.name), value: String(values.value) });
+            tab.page = 0;
+            tab.loads += 1;
+          }
+          break;
+        case 'grid-preview':
+        case 'grid-save': {
+          if (!tab || tab.kind !== 'table') break;
+          const e = curNode().entry;
+          const d = tab.desc || (tab.desc = await describe(e, tab.table));
+          const stmts = changeStatements(engineOf(e), tab, d, JSON.parse(String(values.changes || '{}')));
+          if (verb === 'grid-preview') {
+            tab.preview = previewOf(stmts) || '(nothing to change)';
+            return true;
+          }
+          if (!stmts.length) break;
+          const results = await runTogether(e, stmts);
+          const missed = results.filter((r) => r && r.rowsAffected === 0).length;
+          tab.preview = null;
+          tab.loads += 1;
+          say(missed ? 'warn' : 'ok', missed ? `Saved, but ${plural(missed, 'row')} had changed meanwhile and stayed as it was. The rows are read again.` : `Saved ${plural(stmts.length, 'change')}.`);
+          break;
+        }
+        case 'qnode':
+          if (tab && tab.kind === 'query') tab.node = String(values.qnode || tab.node);
+          break;
+        case 'run':
+        case 'run-anyway': {
+          if (!tab || tab.kind !== 'query') break;
+          const n = nodeOf(ws, tab.node) || curNode();
+          if (!n) throw new Error('Choose a database on the left first');
+          const sql = String(tab.sql || '').trim();
+          if (!sql) throw new Error('Write SQL to run');
+          const info = opened.get(n.entry.id) ? opened.get(n.entry.id).info : null;
+          if (verb === 'run' && info && info.production && changesData(sql)) {
+            tab.pending = true;
+            break;
+          }
+          tab.pending = null;
+          const engine = engineOf(n.entry);
+          if (engine === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
+          if (engine === 'postgres' && n.where) await q(n.entry, `SET search_path TO ${qi('postgres', n.where)}, public`);
+          const t0 = Date.now();
+          try {
+            const res = await q(n.entry, sql, null, SQL_ROWS);
+            tab.results = res.filter((r) => r.columns.length);
+            tab.messages = res.map((r, k) => ({ text: r.columns.length ? `Statement ${k + 1}: ${plural(r.rowCount, 'row')}` : `Statement ${k + 1}: ${plural(r.rowsAffected, 'row')} changed${r.lastInsertId ? `, new id ${r.lastInsertId}` : ''}` }));
+            tab.resultIdx = tab.results.length ? 0 : 0;
+            if (!tab.results.length) tab.resultIdx = 0;
+            tab.timing = `${Date.now() - t0} ms`;
+            if (changesData(sql)) {
+              ws.tables = {};
+              for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
+            }
+          } catch (err) {
+            tab.results = [];
+            tab.messages = [{ text: err.message || String(err), bad: true }];
+            tab.timing = `${Date.now() - t0} ms`;
+          }
+          tab.sort = {};
+          tab.ran = (tab.ran || 0) + 1;
+          break;
+        }
+        case 'result':
+          if (tab && tab.kind === 'query') tab.resultIdx = Number(arg);
+          break;
+        case 'export-result': {
+          if (!tab || tab.kind !== 'query') break;
+          const n = nodeOf(ws, tab.node) || curNode();
+          const o = await connect(n.entry);
+          const r = await FilePilotAPI.db.export(o.handle, { sql: tab.sql, format: 'csv', name: 'result' });
+          if (r) say('ok', `Exported ${plural(r.rows, 'row')} to ${r.path}.`);
+          break;
+        }
+        case 'export': {
+          if (!tab || tab.kind !== 'table') break;
+          const e = curNode().entry;
+          const o = await connect(e);
+          const rows = tab.shown || (await loadRows(e, tab, tab.desc || (tab.desc = await describe(e, tab.table))));
+          const engine = engineOf(e);
+          const sql = rows.sql.replace(/^SELECT rowid AS [^,]+, \*/, 'SELECT *');
+          const r = await FilePilotAPI.db.export(o.handle, { sql, params: rows.params.length ? rows.params : undefined, format: arg, table: arg === 'sql' ? (engine === 'postgres' ? `${tab.table.schema}.${tab.table.name}` : tab.table.name) : undefined, name: tab.table.name });
+          if (r) say('ok', `Exported ${plural(r.rows, 'row')} to ${r.path}.`);
+          break;
+        }
+        case 'create-to-sql':
+          if (tab && tab.desc) newQueryTab(ws, tab.node, tab.desc.create);
+          break;
+        case 'empty-table':
+        case 'drop-table': {
+          if (!tab || tab.kind !== 'table') break;
+          const e = curNode().entry;
+          const engine = engineOf(e);
+          const t = tab.table;
+          await q(e, verb === 'drop-table' ? `DROP TABLE ${tableRef(engine, t)}` : engine === 'sqlite' ? `DELETE FROM ${tableRef(engine, t)}` : `TRUNCATE TABLE ${tableRef(engine, t)}`);
+          say('ok', verb === 'drop-table' ? `Deleted the table ${t.name}.` : `Emptied ${t.name}.`);
+          delete ws.tables[tab.node];
+          if (verb === 'drop-table') ws.tabs = ws.tabs.filter((x) => x !== tab), (ws.active = (ws.tabs[0] || {}).id || null);
+          else tab.loads += 1;
+          break;
+        }
+        case 'tool': {
+          const n = curNode();
+          if (!n || n.error) throw new Error('Choose a database on the left first');
+          const e = n.entry;
+          const o = await connect(e);
+          const engine = engineOf(e);
+          if (engine === 'mysql' && n.where) await q(e, `USE ${qi('mysql', n.where)}`);
+          if (arg === 'backup' || arg === 'backup-table') {
+            const only = arg === 'backup-table' && tab && tab.kind === 'table' ? [engine === 'postgres' && tab.table.schema !== 'public' ? `${tab.table.schema}.${tab.table.name}` : tab.table.name] : undefined;
+            const r = await FilePilotAPI.db.dump(o.handle, { tables: only, name: only ? only[0] : n.label });
+            if (r) say('ok', `Backed up ${plural(r.tables, 'table')} and ${plural(r.rows, 'row')} to ${r.path}.${r.notes.length ? ' ' + r.notes.join(' ') : ''}`);
+          } else if (arg === 'import') {
+            const r = await FilePilotAPI.db.import(o.handle, { keepGoing: false });
+            if (r) {
+              say(r.failed ? 'error' : 'ok', `Ran ${plural(r.statements, 'statement')} from ${r.path.split(/[\\/]/).pop()}${r.failed ? `; ${r.failed} failed` : ''}.`);
+              ws.tables = {};
+              for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
+            }
+          } else if (arg === 'replace') toolTab(ws, 'replace', n.key, `Find and replace · ${n.label}`);
+          else if (arg === 'add') toolTab(ws, 'add', n.key, 'Add a database');
+          break;
+        }
+        case 'replace-dry':
+        case 'replace-run': {
+          if (!tab || tab.kind !== 'replace') break;
+          const n = nodeOf(ws, tab.node);
+          const list2 = await nodeTables(ws, n);
+          const prefix = n.entry.prefix || prefixOf(list2);
+          tab.report = await findReplace(n.entry, n.where, list2, { find: tab.find || '', repl: tab.repl || '', prefix: tab.onlyPrefix !== false ? prefix : '' }, verb === 'replace-dry');
+          if (verb === 'replace-run') say('ok', `Replaced ${plural(tab.report.total, 'value')}.`);
+          break;
+        }
+        case 'add-save': {
+          const f = readForm(values);
+          if (!f.name) f.name = f.database || f.host || 'Database';
+          if (!f.via && !f.host) throw new Error('Give the address of the database server, or reach it through a saved server');
+          await addEntry(f, String(values.password || ''));
+          ws.tabs = ws.tabs.filter((t) => t.kind !== 'add');
+          ws.active = (ws.tabs[0] || {}).id || null;
+          ws.nodes = null;
+          break;
+        }
+        case 'add-cancel':
+          ws.tabs = ws.tabs.filter((t) => t.kind !== 'add');
+          ws.active = (ws.tabs[0] || {}).id || null;
+          break;
+        default:
+          break;
+      }
+    } catch (err) {
+      say('error', err.message || String(err));
+    }
+    return true;
+  },
+});
 
 // ── The side panel: saved databases ───────────────────────────────────────
 
 let sideNote = null;
 let adding = null;
 
-async function entryForm(e) {
+async function entryForm(e, via) {
   const servers = await FilePilotAPI.db.servers().catch(() => []);
-  const x = e || adding || {};
+  const x = e || adding || (via ? { via, host: '127.0.0.1' } : {});
   const engine = x.engine || 'mysql';
   return `<div class="fp-card fp-stack"><div class="fp-card-title">${e ? 'Settings of ' + esc(e.name) : 'Add a database'}</div>
     <div class="fp-field"><label>Name</label><input name="label" value="${esc(x.name || '')}" placeholder="Shop (live)"></div>
@@ -860,12 +1366,22 @@ FilePilotAPI.registerPanel('databases', {
     const list = await entries();
     const servers = await FilePilotAPI.db.servers().catch(() => []);
     const name = (id) => (servers.find((s) => s.id === id) || {}).name;
-    const rows = list
-      .map(
-        (e) => `<li style="padding:0 8px 0 0"><button class="fp-item" data-action="open:${esc(e.id)}" title="Open">${icon(e.engine === 'sqlite' ? 'FileCode' : 'Database')}<span class="fp-item-main"><span class="fp-item-title">${esc(e.name)}</span>
-        <span class="fp-item-sub">${esc(entryLabel(e))}${e.via ? ` · through ${esc(name(e.via) || 'a saved server')}` : e.host ? ` · ${esc(e.host)}` : ''}${opened.has(e.id) ? ' · open' : ''}</span></span></button>
-        ${btn(`forget:${e.id}`, icon('Trash2'), `title="Remove from the list" data-confirm="Remove ${esc(e.name)} from Database explorer? The database itself stays as it is." data-confirm-label="Remove"`)}</li>`,
-      )
+    // Databases reached through a server open together, in that server's tab.
+    const groups = new Map();
+    for (const e of list) {
+      const k = e.via ? `server:${e.via}` : `db:${e.id}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(e);
+    }
+    const forget = (e) => btn(`forget:${e.id}`, icon('Trash2'), `class="fp-btn" title="Remove ${esc(e.name)} from the list" aria-label="Remove ${esc(e.name)}" data-confirm="Remove ${esc(e.name)} from Database explorer? The database itself stays as it is." data-confirm-label="Remove" style="height:26px;padding:0 6px;border:0;background:transparent"`);
+    const rows = [...groups.entries()]
+      .map(([k, es]) => {
+        const e = es[0];
+        if (k.startsWith('server:'))
+          return `<li style="flex-direction:column;align-items:stretch;padding:0"><button class="fp-item" data-action="open:${esc(e.id)}" title="Open">${icon('Server')}<span class="fp-item-main"><span class="fp-item-title">${esc(name(e.via) || 'A saved server')}</span><span class="fp-item-sub">${plural(es.length, 'database')} · through SSH</span></span></button>
+            ${es.map((x) => `<div style="display:flex;align-items:center;gap:6px;padding:0 8px 4px 40px;font-size:12px"><span class="fp-mono fp-truncate" style="flex:1">${esc(x.database || x.name)}</span><span class="fp-muted" style="font-size:11px">${esc(engineLabel(x))}</span>${forget(x)}</div>`).join('')}</li>`;
+        return `<li style="padding:0 8px 0 0"><button class="fp-item" data-action="open:${esc(e.id)}" title="Open">${icon(e.engine === 'sqlite' ? 'FileCode' : 'Database')}<span class="fp-item-main"><span class="fp-item-title">${esc(e.name)}</span><span class="fp-item-sub">${esc(entryLabel(e))}${e.host ? ` · ${esc(e.host)}` : ''}</span></span></button>${forget(e)}</li>`;
+      })
       .join('');
     const server = ctx && ctx.connection;
     return `<div class="fp-stack">
@@ -912,223 +1428,15 @@ FilePilotAPI.registerPanel('databases', {
   },
 });
 
+/** A database's tab: all the databases of its server together, or this one alone. */
 async function openTab(ctx, e) {
   if (!ctx || typeof ctx.openTab !== 'function') throw new Error('Open it from the Databases panel');
-  await ctx.openTab('browser', { title: e.name, state: { db: e.id } });
+  await ctx.openTab('browser', tabFor(e, await serverName(e.via)));
 }
 
-// ── The tab of a database ─────────────────────────────────────────────────
-
-FilePilotAPI.registerPanel('browser', {
-  title: 'Database',
-  icon: 'Database',
-  render: renderBrowser,
-  async onAction(action, values, ctx) {
-    const id = ctx && ctx.state && ctx.state.db;
-    const e = (await entries()).find((x) => x.id === id);
-    if (!e) return true;
-    const v = viewOf(e.id);
-    const engine = engineOf(e);
-    v.note = null;
-    const say = (kind, text) => (v.note = { kind, text });
-    if (typeof values.sql === 'string') v.sql = values.sql;
-    if (typeof values.find === 'string') v.find = values.find;
-    if (typeof values.repl === 'string') v.repl = values.repl;
-    if (typeof values.onlyPrefix === 'boolean') v.onlyPrefix = values.onlyPrefix;
-    try {
-      if (action === 'retry' || action === 'refresh') {
-        if (action === 'retry') {
-          const old = opened.get(e.id);
-          opened.delete(e.id);
-          if (old) await FilePilotAPI.db.close(old.handle).catch(() => {});
-        }
-        v.places = null;
-        v.list = null;
-        v.desc = null;
-      } else if (action === 'edit-entry') v.editing = true;
-      else if (action === 'edit-cancel-entry') v.editing = false;
-      else if (action === 'save-entry') {
-        const f = readForm(values);
-        Object.assign(e, f, { name: f.name || e.name });
-        if (values.password) await FilePilotAPI.saveSecret(`pw-${e.id}`, String(values.password));
-        await store();
-        const o = opened.get(e.id);
-        opened.delete(e.id);
-        if (o) await FilePilotAPI.db.close(o.handle).catch(() => {});
-        v.editing = false;
-        v.places = null;
-        v.list = null;
-      } else if (action === 'where') {
-        v.where = String(values.where || '');
-        v.list = null;
-        v.table = null;
-        v.desc = null;
-        v.mode = v.mode === 'sql' || v.mode === 'replace' ? v.mode : 'data';
-      } else if (action.startsWith('table:')) {
-        const t = v.list[Number(action.slice(6))];
-        if (t) {
-          v.table = t;
-          v.desc = null;
-          v.mode = 'data';
-          v.page = 0;
-          v.sort = null;
-          v.search = '';
-          v.filter = '';
-          v.edit = null;
-        }
-      } else if (action.startsWith('mode:')) {
-        v.mode = action.slice(5);
-        v.edit = null;
-      } else if (action === 'apply') {
-        v.search = String(values.search || '').trim();
-        v.filter = String(values.filter || '').trim();
-        v.page = 0;
-      } else if (action === 'clear') {
-        v.search = '';
-        v.filter = '';
-        v.page = 0;
-      } else if (action === 'size') {
-        v.size = PAGE_SIZES.includes(Number(values.size)) ? Number(values.size) : 100;
-        v.page = 0;
-      } else if (action === 'page:prev') v.page = Math.max(0, v.page - 1);
-      else if (action === 'page:next') v.page += 1;
-      else if (action.startsWith('sort:')) {
-        const c = action.slice(5);
-        if (v.sort === c) v.dir = v.dir === 'ASC' ? 'DESC' : 'ASC';
-        else {
-          v.sort = c;
-          v.dir = 'ASC';
-        }
-        v.page = 0;
-      } else if (action === 'new-row') v.edit = 'new';
-      else if (action.startsWith('edit:')) v.edit = Number(action.slice(5));
-      else if (action === 'edit-cancel') v.edit = null;
-      else if (action === 'save-row' || action === 'insert-row') {
-        const d = await currentTable(e, v);
-        const t = v.table;
-        const shown = v.shown || { columns: [], rows: [] };
-        const set = [];
-        const params = [];
-        for (const c of d.columns) {
-          const isNull = values[`n:${c.name}`] === true;
-          const raw = values[`f:${c.name}`];
-          if (raw === undefined && !isNull) continue;
-          if (action === 'insert-row' && !isNull && raw === '') continue;
-          if (action === 'save-row') {
-            const i = shown.columns.findIndex((x) => x.name === c.name);
-            const old = shown.rows[v.edit] ? shown.rows[v.edit][i] : undefined;
-            const same = isNull ? old === null : old !== null && old !== undefined && typeof old !== 'object' && String(old) === raw;
-            if (same) continue;
-          }
-          set.push(c.name);
-          params.push(isNull ? null : raw);
-        }
-        if (action === 'insert-row') {
-          const sql = set.length ? `INSERT INTO ${tableRef(engine, t)} (${set.map((c) => qi(engine, c)).join(', ')}) VALUES (${set.map(() => '?').join(', ')})` : engine === 'mysql' ? `INSERT INTO ${tableRef(engine, t)} () VALUES ()` : `INSERT INTO ${tableRef(engine, t)} DEFAULT VALUES`;
-          const r = await q(e, sql, params.length ? params : null);
-          say('ok', `Row added${r[0] && r[0].lastInsertId ? ` (id ${r[0].lastInsertId})` : ''}.`);
-        } else if (set.length) {
-          const row = shown.rows[v.edit];
-          if (!row) throw new Error('That row is not shown anymore');
-          const k = keyWhere(engine, d, shown.columns, row);
-          const r = await q(e, `UPDATE ${tableRef(engine, t)} SET ${set.map((c) => `${qi(engine, c)} = ?`).join(', ')} WHERE ${k.sql}${engine === 'mysql' ? ' LIMIT 1' : ''}`, [...params, ...k.params]);
-          say('ok', r[0] && r[0].rowsAffected ? 'Saved.' : 'Nothing changed (the row may have changed meanwhile).');
-        } else say('info', 'Nothing to save: no field changed.');
-        v.edit = null;
-      } else if (action.startsWith('delete:')) {
-        const d = await currentTable(e, v);
-        const shown = v.shown || { columns: [], rows: [] };
-        const row = shown.rows[Number(action.slice(7))];
-        if (!row) throw new Error('That row is not shown anymore');
-        const k = keyWhere(engine, d, shown.columns, row);
-        const r = await q(e, `DELETE FROM ${tableRef(engine, v.table)} WHERE ${k.sql}${engine === 'mysql' ? ' LIMIT 1' : ''}`, k.params);
-        say('ok', r[0] && r[0].rowsAffected ? 'Row deleted.' : 'No row was deleted (it may be gone already).');
-        v.edit = null;
-      } else if (action === 'run-sql' || action === 'run-sql-anyway') {
-        const sql = String(action === 'run-sql-anyway' ? v.pending || '' : v.sql || '').trim();
-        v.pending = null;
-        if (!sql) throw new Error('Write SQL to run');
-        // On production, SQL that changes data is run only after a second click.
-        const o = opened.get(e.id);
-        if (action === 'run-sql' && o && o.info.production && changesData(sql)) {
-          v.pending = sql;
-          return true;
-        }
-        v.history = [sql, ...v.history.filter((h) => h !== sql)].slice(0, HISTORY);
-        try {
-          v.results = await q(e, sql, null, SQL_ROWS);
-          if (changesData(sql)) {
-            v.list = null;
-            v.desc = null;
-            if (/\b(CREATE|DROP)\s+(DATABASE|SCHEMA)\b/i.test(sql)) v.places = null;
-          }
-        } catch (err) {
-          v.results = [{ error: err.message || String(err) }];
-        }
-      } else if (action.startsWith('history:')) v.sql = v.history[Number(action.slice(8))] || v.sql;
-      else if (action === 'create-to-sql') {
-        const d = await currentTable(e, v);
-        v.sql = d.create;
-        v.mode = 'sql';
-      } else if (action.startsWith('export:')) {
-        const kind = action.slice(7);
-        const o = await connect(e);
-        if (kind === 'sql-structure') {
-          if (engine === 'mysql' && v.where) await q(e, `USE ${qi(engine, v.where)}`);
-          const r = await FilePilotAPI.db.dump(o.handle, { tables: [engine === 'postgres' && v.table.schema !== 'public' ? `${v.table.schema}.${v.table.name}` : v.table.name], name: v.table.name });
-          if (r) say('ok', `Saved ${v.table.name} (${plural(r.rows, 'row')}) to ${r.path}.`);
-        } else {
-          const rows = v.shown || (await loadRows(e, v));
-          const sql = rows.sql.replace(/ LIMIT \d+ OFFSET \d+$/, '').replace(/^SELECT rowid AS [^,]+, \*/, 'SELECT *');
-          const r = await FilePilotAPI.db.export(o.handle, { sql, params: rows.params.length ? rows.params : undefined, format: kind, table: kind === 'sql' ? (engine === 'postgres' ? `${v.table.schema}.${v.table.name}` : v.table.name) : undefined, name: v.table.name });
-          if (r) say('ok', `Exported ${plural(r.rows, 'row')} to ${r.path}.`);
-        }
-      } else if (action.startsWith('export-result:')) {
-        const o = await connect(e);
-        const last = v.history[0];
-        if (!last) throw new Error('Run the SQL first');
-        const r = await FilePilotAPI.db.export(o.handle, { sql: last, format: 'csv', name: 'result' });
-        if (r) say('ok', `Exported ${plural(r.rows, 'row')} to ${r.path}.`);
-      } else if (action === 'backup') {
-        const o = await connect(e);
-        if (engine === 'mysql' && v.where) await q(e, `USE ${qi(engine, v.where)}`);
-        const r = await FilePilotAPI.db.dump(o.handle, { name: v.where || e.database || e.name });
-        if (r) say('ok', `Backed up ${plural(r.tables, 'table')} and ${plural(r.rows, 'row')} to ${r.path}.${r.notes.length ? ' ' + r.notes.join(' ') : ''}`);
-      } else if (action === 'import') {
-        const o = await connect(e);
-        if (engine === 'mysql' && v.where) await q(e, `USE ${qi(engine, v.where)}`);
-        const r = await FilePilotAPI.db.import(o.handle, { keepGoing: false });
-        if (r) {
-          say(r.failed ? 'error' : 'ok', `Ran ${plural(r.statements, 'statement')} from ${r.path.split(/[\\/]/).pop()}${r.failed ? `; ${r.failed} failed` : ''}.`);
-          v.list = null;
-          v.places = null;
-          v.desc = null;
-        }
-      } else if (action === 'save-back') {
-        const o = await connect(e);
-        const path = await FilePilotAPI.db.saveBack(o.handle);
-        say('ok', `Saved to ${path} on the server.`);
-      } else if (action === 'new-container') {
-        v.mode = 'sql';
-        v.sql = engine === 'mysql' ? 'CREATE DATABASE new_database CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;' : 'CREATE SCHEMA new_schema;';
-      } else if (action === 'drop-table' || action === 'empty-table') {
-        const t = v.table;
-        const sql = action === 'drop-table' ? `DROP TABLE ${tableRef(engine, t)}` : engine === 'sqlite' ? `DELETE FROM ${tableRef(engine, t)}` : `TRUNCATE TABLE ${tableRef(engine, t)}`;
-        await q(e, sql);
-        say('ok', action === 'drop-table' ? `Deleted the table ${t.name}.` : `Emptied ${t.name}.`);
-        if (action === 'drop-table') v.table = null;
-        v.list = null;
-        v.desc = null;
-      } else if (action === 'replace-dry' || action === 'replace-run') {
-        v.replaceReport = await findReplace(e, v, action === 'replace-dry');
-        if (action === 'replace-run') say('ok', `Replaced ${plural(v.replaceReport.total, 'value')}.`);
-      }
-    } catch (err) {
-      say('error', err.message || String(err));
-    }
-    return true;
-  },
-});
+function tabFor(e, server) {
+  return e.via ? { title: `${server} · databases`, state: { server: e.via } } : { title: e.name, state: { db: e.id } };
+}
 
 // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -1165,7 +1473,16 @@ FilePilotAPI.registerCommand('open-site-db', async (ctx) => {
     found.password,
   );
   opened.delete(e.id);
-  await ctx.openTab('browser', { title: e.name, state: { db: e.id } });
+  for (const w of workspaces.values()) w.nodes = null;
+  const t = tabFor(e, conn ? conn.name : '');
+  await ctx.openTab('browser', t);
+  const ws = wsOf(wsKey(t.state));
+  await loadNodes(ws, await wsEntries(t.state));
+  const n = (ws.nodes || []).find((x) => x.entry.id === e.id && !x.error);
+  if (n) {
+    ws.expanded[n.key] = true;
+    ws.current = n.key;
+  }
   return { message: `Opened ${found.kind}'s database ${found.database}` };
 });
 
@@ -1175,7 +1492,7 @@ FilePilotAPI.registerCommand('open-sqlite', async (ctx) => {
   const info = await ctx.openDatabase({ engine: 'sqlite', file: file.path });
   const e = await addEntry({ name: ctx.connection ? `${file.name} (${ctx.connection.name})` : file.name, engine: 'sqlite', file: file.path, connection: ctx.connection ? ctx.connection.id : null });
   opened.set(e.id, { handle: info.handle, info });
-  await ctx.openTab('browser', { title: e.name, state: { db: e.id } });
+  await ctx.openTab('browser', tabFor(e, ''));
   return { message: `Opened ${file.name}${ctx.connection ? ' (a copy: Save to server puts changes back)' : ''}` };
 });
 
