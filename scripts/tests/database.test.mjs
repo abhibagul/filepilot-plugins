@@ -320,8 +320,7 @@ test('structure: columns, new tables, CSV rows, undo', () => {
  */
 function pretendServer(dbs, log, extra = () => undefined) {
   const tableOf = (sql) => sql.match(/FROM `(\w+)`\.`(\w+)`/);
-  return (sql, params) => {
-    log.push({ sql, params });
+  const one = (sql, params) => {
     const own = extra(sql, params);
     if (own !== undefined) return own;
     if (sql === 'SHOW DATABASES') return { columns: [{ name: 'Database', type: 'VARCHAR' }], rows: [['information_schema'], ...Object.keys(dbs).map((d) => [d])] };
@@ -329,6 +328,7 @@ function pretendServer(dbs, log, extra = () => undefined) {
     if (sql.startsWith('SELECT TABLE_NAME, TABLE_TYPE')) return { columns: [], rows: Object.entries(dbs[params[0]] || {}).map(([t, x]) => [t, 'BASE TABLE', x.rows.length, 16384]) };
     if (sql.startsWith('SELECT COLUMN_NAME, COLUMN_TYPE')) return { columns: [], rows: (dbs[params[0]]?.[params[1]]?.cols || []).map((c) => [c[0], c[1], c[2] ? 'YES' : 'NO', null, c[3] || '', c[4] || '']) };
     if (sql.startsWith('SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE')) return { columns: [], rows: Object.entries(dbs[params[0]] || {}).flatMap(([t, x]) => x.cols.map((c) => [t, c[0], c[1]])) };
+    if (sql.startsWith('SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN')) return { columns: [], rows: params.slice(1).flatMap((t) => (dbs[params[0]]?.[t]?.cols || []).map((c) => [t, c[0]])) };
     if (sql.startsWith('SHOW INDEX FROM')) {
       const [, d, t] = sql.match(/`(\w+)`\.`(\w+)`/);
       return { columns: [], rows: (dbs[d]?.[t]?.cols || []).filter((c) => c[3] === 'PRI').map((c) => [t, 0, 'PRIMARY', 1, c[0]]) };
@@ -353,6 +353,29 @@ function pretendServer(dbs, log, extra = () => undefined) {
       return { columns: pick.map((name) => ({ name, type: 'VARCHAR' })), rows: x.rows.map((r) => pick.map((c) => r[names.indexOf(c)])) };
     }
     return { columns: [], rows: [] };
+  };
+  return (sql, params) => {
+    log.push({ sql, params });
+    // Several statements at once (not a transaction of changes): each answered, with its share of the ? values.
+    if (!sql.startsWith('START TRANSACTION') && sql.includes(';\n')) {
+      let at = 0;
+      const parts = sql.split(';\n').map((part) => {
+        const n = (part.match(/\?/g) || []).length;
+        const mine = params ? params.slice(at, at + n) : null;
+        at += n;
+        return [part, mine];
+      });
+      // In turn, as a server runs them (one may take a while, or be stopped).
+      return (async () => {
+        const out = [];
+        for (const [part, mine] of parts) {
+          const r = await one(part, mine);
+          out.push(Array.isArray(r) ? r[0] : r);
+        }
+        return out;
+      })();
+    }
+    return one(sql, params);
   };
 }
 
@@ -1138,4 +1161,41 @@ test('against a real PostgreSQL: functions, procedures and triggers in Routines'
   html = await act(page.match(/data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* orders"/)[1]);
   html = await act('view:structure');
   assert.match(html, /<b class="fp-mono">orders_touch<\/b><\/td><td>BEFORE UPDATE<\/td>/);
+});
+
+test('fast: a table described in one round trip; rows kept for clicks that change nothing, read again after any change', async () => {
+  const { log, act, openTable, html: first } = await devServer({ shop: WP });
+  const reads = () => log.filter((x) => /^SELECT \* FROM `shop`\.`wp_posts`/.test(x.sql)).length;
+  log.length = 0;
+  let html = await openTable('wp_posts');
+  // Columns, indexes, definition and links together; the user list for the author column in two more at most.
+  assert.equal(log.filter((x) => x.sql.startsWith(`SELECT COLUMN_NAME, COLUMN_TYPE`) && x.sql.includes(';\nSHOW INDEX FROM') && x.sql.includes('KEY_COLUMN_USAGE')).length, 1);
+  assert.ok(log.length <= 4, `${log.length} round trips to open a table`);
+  assert.equal(reads(), 1);
+  // Nothing changes: the rows are not read again.
+  await act('pin');
+  await act(first.match(/data-action="(node:[^"]+)"/)[1]);
+  await act('quick');
+  await act('quick');
+  await act('view:structure');
+  await act('view:data');
+  await act('new-query');
+  html = await act(html.match(/data-action="(tab:[^"]*wp_posts)"/)[1]);
+  assert.equal(reads(), 1, 'no clicks that change nothing read the rows again');
+  // The view changes, or data: read again.
+  await act('grid-page', { dir: 'next' });
+  assert.equal(reads(), 2);
+  await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 0, values: { 2: 'Again' } }] }) });
+  assert.equal(reads(), 3, 'after saving');
+  const describes = () => log.filter((x) => x.sql.startsWith('SELECT COLUMN_NAME, COLUMN_TYPE')).length;
+  const d0 = describes();
+  await act('new-query');
+  await act('run', { sql: "UPDATE wp_posts SET post_title = 'x' WHERE ID = 10" });
+  html = await act(html.match(/data-action="(tab:[^"]*wp_posts)"/)[1]);
+  assert.equal(reads(), 4, 'after SQL that changes rows');
+  assert.equal(describes(), d0, 'its columns not asked again: only rows changed');
+  await act('new-query');
+  await act('run', { sql: 'ALTER TABLE wp_posts ADD COLUMN x int' });
+  await act(html.match(/data-action="(tab:[^"]*wp_posts)"/)[1]);
+  assert.equal(describes(), d0 + 1, 'a table changed: described again');
 });
