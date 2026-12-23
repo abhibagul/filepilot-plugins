@@ -478,12 +478,13 @@ const CHANGES = 100;
 const BIG_CHANGE = 1000;
 
 /** Tool tabs, by kind: their titles. */
-const TOOL_TABS = { newtable: 'New table', backups: 'Backups', changes: 'Saved changes', compare: 'Compare and copy', wp: 'WordPress', users: 'Users', activity: 'Running now' };
+const TOOL_TABS = { staging: 'Copy to staging', newtable: 'New table', backups: 'Backups', changes: 'Saved changes', compare: 'Compare and copy', wp: 'WordPress', users: 'Users', activity: 'Running now' };
 
 /** The Tools menu at the foot of the list: [tool, label]. */
 const TOOL_MENU = [
   ['newtable', 'New table'],
   ['replace', 'Find and replace'],
+  ['staging', 'Copy this site to staging'],
   ['backups', 'Backups FilePilot made'],
   ['changes', 'Undo saved changes'],
   ['compare', 'Compare and copy'],
@@ -493,7 +494,7 @@ const TOOL_MENU = [
 ];
 
 /** The mark before a tool tab's title. */
-const TAB_MARKS = { replace: '⇄', add: '+', newtable: '+', backups: '⛁', changes: '↶', compare: '≠', wp: 'W', users: '☺', activity: '◔', csv: '⇪' };
+const TAB_MARKS = { staging: '⇉', replace: '⇄', add: '+', newtable: '+', backups: '⛁', changes: '↶', compare: '≠', wp: 'W', users: '☺', activity: '◔', csv: '⇪' };
 
 /** The name a database's backups are kept under: its name and the saved entry, so two "shop" databases never share them. */
 const snapName = (n) => `${n.label} (${n.entry.id})`;
@@ -1071,6 +1072,7 @@ async function renderBrowser(ctx) {
     else if (tab.kind === 'replace') main = drawReplaceTab(ws, tab, production);
     else if (tab.kind === 'add') main = `<div class="dbx-scroll">${await entryForm(null, server)}</div>`;
     else if (tab.kind === 'wp') main = `<div class="dbx-scroll">${await drawWordPress(ws, tab, production)}</div>`;
+    else if (tab.kind === 'staging') main = `<div class="dbx-scroll">${await drawStaging(ws, tab, production)}</div>`;
     else if (tab.kind === 'changes') main = `<div class="dbx-scroll">${await drawChanges(ws)}</div>`;
     else if (tab.kind === 'backups') main = `<div class="dbx-scroll">${await drawBackups(ws, tab)}</div>`;
     else if (tab.kind === 'csv') main = `<div class="dbx-scroll">${drawCsv(ws, tab)}</div>`;
@@ -1092,7 +1094,7 @@ async function renderBrowser(ctx) {
   }
   const quick = ws.quick ? await drawQuick(ws) : '';
   const html = `${STYLE}<div class="fp-fill"><div class="dbx">${side}<div class="dbx-main"><div class="dbx-tabs" role="tablist" aria-label="Open tables and queries">${tabs}${btn('new-query', '+', 'class="dbx-plus" aria-label="New SQL tab" title="New SQL tab"')}</div>${ws.note ? `<div class="dbx-note">${notice(ws.note)}</div>` : ''}<div class="dbx-body">${main}</div></div>${quick}</div></div>`;
-  return { html, grids, code };
+  return { html: production ? guardProduction(html) : html, grids, code };
 }
 
 /** With no tab open: the database in front at a glance, and what to do with it. */
@@ -1116,7 +1118,7 @@ async function drawOverview(ws, production) {
       ${act('tool:backup', `${icon('Archive')} Back up`, 'The whole database to a .sql.gz file')}
       ${act('tool:import', `${icon('Upload')} Import`, 'Run a .sql or .sql.gz file', production ? 'data-confirm="This is a production server. Import a file into it?"' : '')}
       ${act('tool:replace', `${icon('Replace')} Find and replace`, 'E.g. a site’s old address')}
-      ${wpPrefixOf(list) ? act('tool:wp', `${icon('Globe')} WordPress tools`, 'Address, users, rescue, clean-up') : ''}
+      ${wpPrefixOf(list) ? act('tool:wp', `${icon('Globe')} WordPress tools`, 'Address, users, rescue, clean-up') + act('tool:staging', `${icon('Layers')} Copy to staging`, 'This site into another database, its address put right') : ''}
       ${act('tool:backups', `${icon('History')} Backups FilePilot made`, 'Restore one made before a change')}
       ${n.entry.readOnly ? '' : act('tool:newtable', `${icon('Plus')} New table`, 'Columns, types and a key')}
     </div>
@@ -1222,6 +1224,24 @@ function gridSpec(e, tab, d, rows, gridCols, hidden, editable, isTable, producti
     filterable: true,
     status: e.readOnly ? 'Read only' : !d.pk.length && isTable ? 'No primary key: change rows with SQL' : !isTable ? 'A view: read only' : engineLabel(e),
   };
+}
+
+/** Buttons that change a database (FilePilot asks first itself for Restore and Copy to staging). */
+const CHANGES_DATA = /^(col-save|col-drop|index-add|index-drop|replace-run|undo|csv-run|dropuser|adduser|kill|newtable-run|empty-table|drop-table|tool:import|wp:(?!count$|autoload$|moved$)[\w:-]+)/;
+
+/**
+ * On a production server, every button that changes data asks first: one
+ * without a question gets one, one with a question says it is production.
+ */
+function guardProduction(html) {
+  return html.replace(/<button data-action="([^"]+)"([^>]*)>([\s\S]*?)<\/button>/g, (whole, action, attrs, label) => {
+    if (!CHANGES_DATA.test(action) || /\bdisabled\b/.test(attrs)) return whole;
+    const said = 'This is a production server.';
+    const m = attrs.match(/data-confirm="([^"]*)"/);
+    if (m) return m[1].includes('production') ? whole : whole.replace(m[0], `data-confirm="${m[1]} ${said}"`);
+    const what = label.replace(/<[^>]*>/g, '').trim() || 'Go ahead';
+    return `<button data-action="${action}"${attrs} data-confirm="${esc(`${what}: ${said} Go ahead?`)}" data-confirm-label="${esc(what)}">${label}</button>`;
+  });
 }
 
 /** Empty and Delete, set apart in a red box so nobody presses them by chance. */
@@ -1400,6 +1420,86 @@ function drawReplaceTab(ws, tab, production) {
 }
 
 /** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
+// ── A WordPress site copied into another database (production → staging) ──
+
+/** A database by its saved entry and name, as the tab's list shows one. */
+function nodeFor(e, where) {
+  const engine = engineOf(e);
+  const w = engine === 'sqlite' ? '' : String(where || e.database || (engine === 'postgres' ? 'public' : ''));
+  if (engine === 'mysql' && !w) throw new Error(`Name the MySQL database on ${e.name}`);
+  return { key: `${e.id}|${w}`, entry: e, where: w, label: engine === 'sqlite' ? e.name.replace(/ \(.*\)$/, '') : engine === 'postgres' ? e.database || w : w };
+}
+
+/** A database's WordPress: its table prefix, address and tables (null prefix: none there). */
+async function wpSite(n) {
+  const engine = engineOf(n.entry);
+  const list = await tables(n.entry, n.where || undefined);
+  const prefix = wpPrefixOf(list);
+  if (!prefix) return { prefix: null, list, home: null, siteurl: null };
+  const ref = tableRef(engine, { db: n.where, schema: n.where, name: `${prefix}options` });
+  const opt = async (name) => {
+    const v = first(await q(n.entry, `SELECT option_value FROM ${ref} WHERE option_name = ?`, [name]).catch(() => []));
+    return v === undefined || v === null ? null : String(v).replace(/\/+$/, '');
+  };
+  return { prefix, list, home: await opt('home'), siteurl: await opt('siteurl') };
+}
+
+/** What a site's address is written as in its database: plain, and JSON-escaped (page builders keep https:\/\/…). */
+function addressPairs(fromHome, toHome, fromSite, toSite) {
+  const pairs = [];
+  const add = (a, b) => {
+    if (!a || !b || a === b || pairs.some(([x]) => x === a)) return;
+    pairs.push([a, b]);
+    pairs.push([a.replace(/\//g, '\\/'), b.replace(/\//g, '\\/')]);
+  };
+  // The longer first: siteurl may be home with /wp.
+  const both = [
+    [fromSite, toSite],
+    [fromHome, toHome],
+  ].sort((x, y) => String(y[0] || '').length - String(x[0] || '').length);
+  for (const [a, b] of both) add(a, b);
+  return pairs;
+}
+
+/**
+ * Copy the WordPress site of `src` into `dst`: its tables, then the address
+ * put right everywhere (serialized values kept valid), staging's own address
+ * and the choice to keep search engines away. `copy(tables)` copies (asking
+ * first in a panel, not in a workflow), giving its summary or null (declined).
+ */
+async function copySite(src, dst, opts, copy) {
+  if (engineOf(src.entry) !== engineOf(dst.entry)) throw new Error('Both databases must be of the same kind (MySQL with MySQL, PostgreSQL with PostgreSQL)');
+  if (src.key === dst.key) throw new Error('Choose another database to copy into');
+  const from = await wpSite(src);
+  if (!from.prefix) throw new Error(`${src.label} has no WordPress tables`);
+  const before = await wpSite(dst);
+  if (before.prefix && before.prefix !== from.prefix) throw new Error(`${dst.label}'s tables start with ${before.prefix}, ${src.label}'s with ${from.prefix}: set $table_prefix = '${from.prefix}' in the staging site's wp-config.php first, or copy into an empty database`);
+  const toHome = String(opts.home || before.home || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/\S+$/i.test(toHome)) throw new Error(`Give the address of the site on ${dst.label} (it starts with http:// or https://)${before.home ? '' : ': it has no WordPress yet to read it from'}`);
+  const toSite = before.home && before.siteurl && before.siteurl !== before.home && !opts.home ? before.siteurl : from.siteurl && from.home && from.siteurl.startsWith(from.home) ? toHome + from.siteurl.slice(from.home.length) : toHome;
+  const only = from.list.filter((t) => t.type === 'table' && t.name.startsWith(from.prefix)).map((t) => t.name);
+  const copied = await copy(only);
+  if (!copied) return null;
+  const engine = engineOf(dst.entry);
+  const list = await tables(dst.entry, dst.where || undefined);
+  let replaced = 0;
+  const pairs = addressPairs(from.home, toHome, from.siteurl, toSite);
+  // Staging in a folder of the same site (https://shop.com/staging): its address holds the old
+  // one, so a second pass would find it again. Then each goes through a placeholder first.
+  const nested = pairs.some(([, b]) => pairs.some(([a]) => b.includes(a)));
+  const steps = nested ? [...pairs.map(([a], i) => [a, `__filepilot_address_${i}__`]), ...pairs.map(([, b], i) => [`__filepilot_address_${i}__`, b])] : pairs;
+  for (const [find, repl] of steps) {
+    const n = (await findReplace(dst.entry, dst.where, list, { find, repl, prefix: from.prefix }, false)).total;
+    if (!nested || !find.startsWith('__filepilot_address_')) replaced += n;
+  }
+  const ref = tableRef(engine, { db: dst.where, schema: dst.where, name: `${from.prefix}options` });
+  const set = (name, value) => q(dst.entry, `UPDATE ${ref} SET option_value = ? WHERE option_name = ?`, [value, name]);
+  await set('home', toHome);
+  await set('siteurl', toSite);
+  if (opts.hideFromSearch !== false) await set('blog_public', '0');
+  return { tables: only.length, statements: copied.statements || 0, failed: copied.failed || 0, replaced, from: from.home, to: toHome, prefix: from.prefix };
+}
+
 async function findReplace(e, where, list, opts, dry) {
   const engine = engineOf(e);
   const find = opts.find;
@@ -2159,6 +2259,17 @@ async function schemaOf(n) {
   return out;
 }
 
+/** Back a database up into FilePilot's backups (Backups FilePilot made lists them). */
+async function snapshotNode(n, label, only) {
+  const o = await connect(n.entry);
+  if (engineOf(n.entry) === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
+  try {
+    return await FilePilotAPI.db.snapshot(o.handle, { name: snapName(n), label, tables: only });
+  } catch (err) {
+    throw new Error(`FilePilot could not back ${n.label} up first, so nothing was changed: ${(err && err.message) || err}`);
+  }
+}
+
 /** A handle on just this node's database (a MySQL login sees many; copy() works on the one a handle is in). */
 async function placeHandle(n) {
   if (engineOf(n.entry) !== 'mysql') return { handle: (await connect(n.entry)).handle, own: false };
@@ -2342,6 +2453,40 @@ async function drawWordPress(ws, tab, production) {
       <div class="fp-row">${btn('wp:autoload', 'Show what loads on every page')}${engine === 'mysql' ? btn('wp:optimize', 'Optimize tables', `${dis} data-confirm="Optimize every table of this site? Each is rebuilt: on a large table the site may slow down for a while." data-confirm-label="Optimize"`) + btn('wp:repair', 'Repair tables', `${dis} data-confirm="Check and repair every table of this site?" data-confirm-label="Repair"`) : ''}</div>
       ${tab.maint ? `<pre class="dbx-pre">${esc(tab.maint)}</pre>` : ''}</div>
   </div>`;
+}
+
+/** The databases a site can be copied into: every other saved one of the same kind, here or on other servers. */
+async function stagingTargets(ws, src) {
+  const engine = engineOf(src.entry);
+  const out = [];
+  const seen = new Set([src.key]);
+  for (const n of (ws.nodes || []).filter((x) => !x.error && engineOf(x.entry) === engine)) if (!seen.has(n.key)) (seen.add(n.key), out.push({ key: n.key, label: n.label, where: `${(await serverName(n.entry.via)) || n.entry.host || 'this computer'}` }));
+  for (const e of (await entries()).filter((x) => engineOf(x) === engine && engine !== 'sqlite')) {
+    if (!e.database) continue;
+    const n = nodeFor(e, e.database);
+    if (!seen.has(n.key)) (seen.add(n.key), out.push({ key: n.key, label: n.label, where: `${(e.via && (await serverName(e.via))) || e.host || 'directly'}` }));
+  }
+  return out;
+}
+
+async function drawStaging(ws, tab, production) {
+  const src = nodeOf(ws, tab.node);
+  const site = tab.site || (tab.site = await wpSite(src));
+  if (!site.prefix) return '<div class="dbx-empty"><b>No WordPress here</b><span>This database has no WordPress tables to copy.</span></div>';
+  const targets = await stagingTargets(ws, src);
+  const pick = targets.length
+    ? `<select name="target" data-action="staging-pick" aria-label="Copy into"><option value="">Choose the staging database…</option>${targets.map((t) => `<option value="${esc(t.key)}" ${t.key === tab.target ? 'selected' : ''}>${esc(t.label)} · ${esc(t.where)}</option>`).join('')}</select>`
+    : '<span class="fp-muted">Save the staging database first (+ next to Databases, or Also on this server).</span>';
+  const t = tab.targetSite;
+  const note = !tab.target ? '' : !t ? '' : t.prefix && t.prefix !== site.prefix ? `<div class="fp-notice warn">Its WordPress tables start with ${esc(t.prefix)}, these with ${esc(site.prefix)}: set $table_prefix = '${esc(site.prefix)}' in the staging site's wp-config.php first.</div>` : t.prefix ? `<span class="fp-hint">It has a WordPress at ${esc(t.home || '?')}: its ${esc(site.prefix)} tables are replaced by these, and its address is kept.</span>` : '<span class="fp-hint">No WordPress there yet: give the address the staging site will have.</span>';
+  const r = tab.result;
+  return `<div class="dbx-over"><div><div class="dbx-cap" style="padding:0">Copy to staging</div><h2>${esc(src.label)}</h2><span class="fp-muted">${esc(site.home || '')} · tables starting with ${esc(site.prefix)}${production ? ' · production' : ''}</span></div>
+    <div class="fp-card"><div class="fp-card-title">${icon('Layers')} Into</div>${pick}
+      <div class="fp-field"><label for="tohome">The staging site's address</label><input id="tohome" name="tohome" value="${esc(tab.toHome || '')}" placeholder="https://staging.${esc(String(site.home || 'example.com').replace(/^https?:\/\//, ''))}"></div>${note}
+      <label class="fp-check"><input type="checkbox" name="hide" ${tab.hide !== false ? 'checked' : ''}> Ask search engines not to index the staging site</label>
+      <ol class="fp-hint" style="margin:0;padding-left:18px"><li>The staging database is backed up first (Backups FilePilot made can put it back).</li><li>This site's tables are copied into it, replacing tables with the same names.</li><li>The address is put right everywhere, also inside saved settings and page builders' data.</li></ol>
+      <div class="fp-row">${btn('staging-run', `${icon('Layers')} Copy to staging`, `class="danger" ${tab.target ? '' : 'disabled'}`)}</div></div>
+    ${r ? notice({ kind: r.failed ? 'warn' : 'ok', text: `Copied ${plural(r.tables, 'table')} into ${r.into}${r.failed ? ` (${r.failed} statements failed)` : ''}; ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.hidden ? '; search engines are asked to stay away' : ''}.` }) : ''}</div>`;
 }
 
 async function drawChanges(ws) {
@@ -2872,6 +3017,50 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
     case 'activity':
       return true;
 
+    // ── Copy to staging
+    case 'staging-pick': {
+      if (!tab || tab.kind !== 'staging') return true;
+      tab.target = String(values.target || '') || null;
+      tab.targetSite = null;
+      tab.result = null;
+      if (typeof values.hide === 'boolean') tab.hide = values.hide;
+      if (!tab.target) return true;
+      const [id, where] = [tab.target.slice(0, tab.target.indexOf('|')), tab.target.slice(tab.target.indexOf('|') + 1)];
+      const e = (await entries()).find((x) => x.id === id);
+      if (!e) throw new Error('That database is not saved anymore');
+      tab.targetSite = await wpSite(nodeFor(e, where));
+      tab.toHome = tab.targetSite.home || '';
+      return true;
+    }
+    case 'staging-run': {
+      if (!tab || tab.kind !== 'staging' || !tab.target) return true;
+      const src = nodeOf(ws, tab.node);
+      const id = tab.target.slice(0, tab.target.indexOf('|'));
+      const e = (await entries()).find((x) => x.id === id);
+      if (!e) throw new Error('That database is not saved anymore');
+      const dst = nodeFor(e, tab.target.slice(tab.target.indexOf('|') + 1));
+      writable(dst);
+      tab.hide = values.hide !== false;
+      tab.toHome = String(values.tohome || tab.toHome || '').trim();
+      if (ws.autoBackup !== false) await snapshotNode(dst, `before copying ${src.label} into it`);
+      const a = await placeHandle(src);
+      let b = null;
+      let r;
+      try {
+        b = await placeHandle(dst);
+        r = await copySite(src, dst, { home: tab.toHome, hideFromSearch: tab.hide }, (only) => FilePilotAPI.db.copy(a.handle, b.handle, { tables: only }));
+      } finally {
+        for (const h of [a, b]) if (h && h.own) await FilePilotAPI.db.close(h.handle).catch(() => {});
+      }
+      if (!r) {
+        say('info', 'Nothing was copied.');
+        return true;
+      }
+      tab.result = { ...r, into: dst.label, hidden: tab.hide };
+      tab.targetSite = await wpSite(dst);
+      return true;
+    }
+
     // ── WordPress
     case 'wp':
       await wpAction(ws, tab, arg, values, say);
@@ -3361,6 +3550,69 @@ FilePilotAPI.registerCommand('open-sqlite', async (ctx) => {
 
 // ── Workflow steps ────────────────────────────────────────────────────────
 
+/** A step's database: by its name in Database explorer, and (MySQL) which database on that server. */
+async function stepNode(name, which) {
+  const e = await entryByName(name);
+  return nodeFor(e, which ? String(which).trim() : e.database);
+}
+
+FilePilotAPI.registerStep('restore', async (params, ctx) => {
+  const n = await stepNode(params.database, params.which);
+  const file = params.file && params.file.path;
+  if (!file) throw new Error('Choose the .sql or .sql.gz file to run');
+  if (params.file.server) throw new Error('Choose a file on this computer (an earlier step can download it)');
+  const o = await connect(n.entry);
+  if (engineOf(n.entry) === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
+  const r = await ctx.importDatabase(o.handle, { from: file, keepGoing: params.keepGoing === true, backupName: snapName(n) });
+  for (const er of (r.errors || []).slice(0, 5)) await ctx.log(`Line ${er.line}: ${er.message}`);
+  const msg = `Ran ${plural(r.statements, 'statement')} of ${file.split(/[\\/]/).pop()} on ${n.label}${r.failed ? `; ${r.failed} failed` : ''} (backed up first)`;
+  return r.failed && params.keepGoing !== true ? { status: 'error', message: msg } : { message: msg, values: { dbStatements: String(r.statements) } };
+});
+
+FilePilotAPI.registerStep('copy', async (params, ctx) => {
+  const src = await stepNode(params.from, params.fromWhich);
+  const dst = await stepNode(params.to, params.toWhich);
+  if (src.key === dst.key) throw new Error('Copy into another database');
+  if (src.entry.id === dst.entry.id && engineOf(src.entry) === 'postgres') throw new Error('These are schemas of one PostgreSQL database: copy between them with SQL');
+  const only = String(params.tables || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const a = await placeHandle(src);
+  let b = null;
+  try {
+    b = await placeHandle(dst);
+    const r = await ctx.copyDatabase(a.handle, b.handle, { tables: only.length ? only : undefined, backupName: snapName(dst) });
+    return { status: r.failed ? 'warn' : 'ok', message: `Copied ${only.length ? plural(only.length, 'table') : 'every table'} of ${src.label} into ${dst.label}${r.failed ? `; ${r.failed} statements failed` : ''} (${dst.label} backed up first)`, values: { dbStatements: String(r.statements) } };
+  } finally {
+    for (const h of [a, b]) if (h && h.own) await FilePilotAPI.db.close(h.handle).catch(() => {});
+  }
+});
+
+FilePilotAPI.registerStep('replace', async (params, ctx) => {
+  const n = await stepNode(params.database, params.which);
+  const find = String(params.find || '');
+  if (!find) throw new Error('Write what to find');
+  const list = await tables(n.entry, n.where || undefined);
+  const prefix = params.onlyWordPress === false ? '' : n.entry.prefix || wpPrefixOf(list) || '';
+  await snapshotNode(n, `before replacing ${find.slice(0, 30)}`);
+  let total = 0;
+  for (const [a, b] of [[find, String(params.repl ?? '')], ...(find.includes('/') ? [[find.replace(/\//g, '\\/'), String(params.repl ?? '').replace(/\//g, '\\/')]] : [])]) total += (await findReplace(n.entry, n.where, list, { find: a, repl: b, prefix }, false)).total;
+  await ctx.log(`${n.label}: ${plural(total, 'value')} replaced${prefix ? ` in the ${prefix} tables` : ''}`);
+  return { message: `Replaced ${find} in ${plural(total, 'place')} of ${n.label} (backed up first)`, values: { dbReplaced: String(total) } };
+});
+
+FilePilotAPI.registerStep('staging', async (params, ctx) => {
+  const src = await stepNode(params.from, params.fromWhich);
+  const dst = await stepNode(params.to, params.toWhich);
+  const a = await placeHandle(src);
+  let b = null;
+  try {
+    b = await placeHandle(dst);
+    const r = await copySite(src, dst, { home: String(params.address || '').trim(), hideFromSearch: params.hideFromSearch !== false }, (only) => ctx.copyDatabase(a.handle, b.handle, { tables: only, backupName: snapName(dst) }));
+    return { status: r.failed ? 'warn' : 'ok', message: `Copied ${src.label} into ${dst.label}: ${plural(r.tables, 'table')}, ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.failed ? `; ${r.failed} statements failed` : ''}`, values: { dbReplaced: String(r.replaced), dbStagingAddress: r.to } };
+  } finally {
+    for (const h of [a, b]) if (h && h.own) await FilePilotAPI.db.close(h.handle).catch(() => {});
+  }
+});
+
 function localFolder(loc, what) {
   if (!loc || !loc.path) throw new Error(`Choose ${what}`);
   if (loc.server) throw new Error(`Choose ${what} on this computer (a later step can upload the file)`);
@@ -3410,4 +3662,4 @@ FilePilotAPI.registerStep('export', async (params, ctx) => {
 });
 
 if (typeof module !== 'undefined')
-  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };
+  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, guardProduction, addressPairs, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };

@@ -208,6 +208,202 @@
             "label": "The first value of the result (Database: run SQL)"
           }
         ]
+      },
+      {
+        "id": "restore",
+        "title": "Database: run a .sql file (restore)",
+        "description": "Runs a .sql or .sql.gz file on a database, e.g. the backup an earlier step made or downloaded ({dbBackupFile}). The database is backed up into FilePilot first.",
+        "group": "Server",
+        "icon": "History",
+        "summary": "Run {file} on {database}",
+        "fields": [
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "which",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "file",
+            "label": "File",
+            "type": "location",
+            "pick": "file",
+            "help": "A .sql or .sql.gz file on this computer, e.g. {dbBackupFile}"
+          },
+          {
+            "key": "keepGoing",
+            "label": "Go on past statements that fail",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbStatements",
+            "label": "Statements run (from the last Database step)"
+          }
+        ]
+      },
+      {
+        "id": "copy",
+        "title": "Database: copy into another",
+        "description": "Copies a database (or some of its tables) into another of the same kind, replacing tables with the same names, e.g. live into staging. The one copied into is backed up into FilePilot first.",
+        "group": "Server",
+        "icon": "Layers",
+        "summary": "Copy {from} into {to}",
+        "fields": [
+          {
+            "key": "from",
+            "label": "From",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "fromWhich",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "to",
+            "label": "Into",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "toWhich",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "tables",
+            "label": "Only these tables",
+            "type": "text",
+            "placeholder": "Empty: every table; or wp_posts, wp_postmeta"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbStatements",
+            "label": "Statements run (from the last Database step)"
+          }
+        ]
+      },
+      {
+        "id": "replace",
+        "title": "Database: find and replace",
+        "description": "Replaces a text in every text column, keeping WordPress's serialized settings valid, e.g. a site's old address. The database is backed up into FilePilot first.",
+        "group": "Server",
+        "icon": "Replace",
+        "summary": "Replace {find} in {database}",
+        "fields": [
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "which",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "find",
+            "label": "Find",
+            "type": "text",
+            "placeholder": "https://old.example.com",
+            "required": true
+          },
+          {
+            "key": "repl",
+            "label": "Replace with",
+            "type": "text",
+            "placeholder": "https://new.example.com"
+          },
+          {
+            "key": "onlyWordPress",
+            "label": "Only the WordPress site's tables",
+            "type": "toggle",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbReplaced",
+            "label": "Values replaced (Database: find and replace)"
+          }
+        ]
+      },
+      {
+        "id": "staging",
+        "title": "WordPress: copy a site to staging",
+        "description": "Copies a WordPress site's tables into another database, puts its address right everywhere (saved settings and page builders' data too), keeps the staging site's own address and asks search engines to stay away. The staging database is backed up into FilePilot first.",
+        "group": "Server",
+        "icon": "Layers",
+        "summary": "Copy the site of {from} to {to}",
+        "fields": [
+          {
+            "key": "from",
+            "label": "Live site",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "fromWhich",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "to",
+            "label": "Staging",
+            "type": "text",
+            "placeholder": "Its name in Database explorer",
+            "required": true
+          },
+          {
+            "key": "toWhich",
+            "label": "MySQL database on that server",
+            "type": "text",
+            "placeholder": "Empty: the one it opens with"
+          },
+          {
+            "key": "address",
+            "label": "Staging site's address",
+            "type": "text",
+            "placeholder": "Empty: the one staging has now"
+          },
+          {
+            "key": "hideFromSearch",
+            "label": "Ask search engines not to index staging",
+            "type": "toggle",
+            "default": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "dbReplaced",
+            "label": "Values replaced (Database: find and replace)"
+          },
+          {
+            "key": "dbStagingAddress",
+            "label": "The staging site's address (WordPress: copy a site to staging)"
+          }
+        ]
       }
     ]
   },

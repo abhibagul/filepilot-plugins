@@ -126,7 +126,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     if (database.open) await database.open(JSON.parse(JSON.stringify(spec)));
     const handle = `db-${++dbSeq}`;
     const kind = engine === 'mariadb' ? 'mysql' : engine;
-    dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)) });
+    dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)), production });
     record.db.opened.push({ handle, ...JSON.parse(JSON.stringify(spec)) });
     const server = { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
     return { handle, engine: kind, server, version: server.split(' ')[1], database: engine === 'sqlite' ? spec.file : spec.database ?? null, tunnel: !!spec.via, production, name: `${spec.database || spec.file || engine}` };
@@ -337,6 +337,7 @@ const FilePilotAPI = Object.freeze({
         if (from === to) throw new Error('Choose another database to copy into');
         if (database.confirm === false) return null;
         record.db.copies.push({ from, to, ...JSON.parse(JSON.stringify(options)) });
+        if (database.copy) await database.copy(a.spec, b.spec, options);
         return { statements: 10, failed: 0, errors: [] };
       },
       readTable: async () => {
@@ -420,6 +421,32 @@ const FilePilotAPI = Object.freeze({
       record.db[kind === 'dump' ? 'dumps' : 'exports'].push({ handle, path: to, ...JSON.parse(JSON.stringify(options)) });
       record.written[to] = `<${kind} of ${handle}>`;
       return kind === 'dump' ? { path: to, tables: 0, rows: 0, views: 0, notes: [] } : { path: to, rows: 0 };
+    };
+    // Workflow steps only: import a given .sql file, or copy a database; the one changed backed up first.
+    const dbChange = async (kind, handle, arg, options) => {
+      need('database', 'open databases');
+      const fn = kind === 'import' ? 'importDatabase' : 'copyDatabase';
+      if (!run.step) throw new Error(`${manifest.name}: ${fn} works in workflow steps; elsewhere use FilePilotAPI.db.${kind}, which asks first`);
+      const target = kind === 'copy' ? arg : handle;
+      const into = dbHandle(target);
+      if (kind === 'copy') dbHandle(handle);
+      if (kind === 'import') {
+        need('files:read', 'read files');
+        const given = places.some((p) => (p.side ?? 'this') === 'this' && !p.connection && (p.kind === 'folder' ? within(p.path, arg) : norm(p.path) === norm(arg)));
+        if (!given) throw new Error(`${manifest.name} may only run a file on this computer it was given, not ${arg}`);
+        if (!/\.(sql|sql\.gz|gz)$/i.test(arg)) throw new Error('Give a .sql or .sql.gz file');
+      }
+      if (into.production && !run.allowProduction) throw new Error(`${into.spec.database || 'The database'} is on a production server: this workflow may not change production servers (turn that on in its settings)`);
+      const name = String(options.backupName || into.spec.database || into.spec.file || 'database');
+      const backup = { file: `20261223-120000--before_a_workflow_${kind}.sql.gz`, path: `/data/db-snapshots/${name}/x.sql.gz`, size: 1024, made: 1766491200, label: `before a workflow ${kind}` };
+      (record.db.snapshots[name] ||= []).unshift(backup);
+      if (kind === 'import') record.db.imports.push({ handle, from: arg, ...JSON.parse(JSON.stringify(options)) });
+      else {
+        record.db.copies.push({ from: handle, to: arg, ...JSON.parse(JSON.stringify(options)) });
+        // database.copy(fromSpec, toSpec, options): a test's real copy between its pretend databases.
+        if (database.copy) await database.copy(dbHandle(handle).spec, into.spec, options);
+      }
+      return { statements: 10, failed: 0, errors: [], backup };
     };
     const ctx = Object.freeze({
       ...extra,
@@ -596,6 +623,8 @@ const FilePilotAPI = Object.freeze({
         record.folders.push({ server: sshServer, path: String(path) });
       },
       dumpDatabase: async (handle, options = {}) => dbToFile('dump', handle, options),
+      importDatabase: async (handle, options = {}) => dbChange('import', handle, String(options.from || ''), options),
+      copyDatabase: async (from, to, options = {}) => dbChange('copy', from, String(to || ''), options),
       exportRows: async (handle, options = {}) => dbToFile('export', handle, options),
       openDatabase: async (spec = {}) => {
         need('database', 'open databases');
@@ -629,7 +658,7 @@ const FilePilotAPI = Object.freeze({
     place: (path, server = null) => ({ path, server }),
 
     /** Run a step with its values; { message, log }. A test run only calls steps with "changes": false. */
-    async runStep(id, params = {}, { testRun = false, changed = [] } = {}) {
+    async runStep(id, params = {}, { testRun = false, changed = [], allowProduction = false } = {}) {
       const def = (c.steps || []).find((s) => s.id === id);
       if (testRun && def?.changes !== false) throw new Error(`FilePilot does not call “${id}” in test runs: it does not say "changes": false`);
       const places = [];
@@ -642,7 +671,7 @@ const FilePilotAPI = Object.freeze({
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true });
+      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction });
       const r = await registered.steps.get(id)(params, ctx);
       // Values for later steps: only those manifest.json declares ("outputs").
       const declared = (def?.outputs || []).map((o) => o.key);

@@ -564,9 +564,9 @@ test('backups FilePilot made, per database; compare and copy two databases of on
  * each ? outside strings, names and comments becomes a literal, then every
  * statement runs in turn on one connection.
  */
-async function realSqlite() {
+async function realSqlite(given) {
   const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(':memory:');
+  const db = given || new DatabaseSync(':memory:');
   const literal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? (v ? '1' : '0') : `'${String(v).replace(/'/g, "''")}'`);
   const fill = (sql, params) => {
     if (!params) return sql;
@@ -930,4 +930,136 @@ test('against a real PostgreSQL: saving, undo, links both ways, structure, SQL c
   assert.match(html, /Made the table notes/);
   await S.db.exec('INSERT INTO notes DEFAULT VALUES');
   assert.deepEqual((await S.all('SELECT * FROM notes')).map((r) => ({ id: Number(r.id), body: r.body })), [{ id: 1, body: "it's" }]);
+});
+
+test('WordPress to staging, end to end between two real databases: copied, the address put right everywhere, staging kept apart', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const LIVE = '/data/live.sqlite';
+  const STAGING = '/data/staging.sqlite';
+  const dbs = { [LIVE]: await realSqlite(new DatabaseSync(':memory:')), [STAGING]: await realSqlite(new DatabaseSync(':memory:')) };
+  const wpTables = (db) => db.exec(`CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY, option_name TEXT, option_value TEXT);
+    CREATE TABLE wp_users (ID INTEGER PRIMARY KEY, user_login TEXT);
+    CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_content TEXT, guid TEXT);
+    CREATE TABLE wp_postmeta (meta_id INTEGER PRIMARY KEY, post_id INTEGER, meta_key TEXT, meta_value TEXT);`);
+  wpTables(dbs[LIVE].db);
+  wpTables(dbs[STAGING].db);
+  const fill = (siteurl, home) => {
+    const L = dbs[LIVE].db;
+    L.exec('DELETE FROM wp_options; DELETE FROM wp_posts; DELETE FROM wp_postmeta;');
+    L.prepare('INSERT INTO wp_options VALUES (?, ?, ?)').run(1, 'siteurl', siteurl);
+    L.prepare('INSERT INTO wp_options VALUES (?, ?, ?)').run(2, 'home', home);
+    L.prepare('INSERT INTO wp_options VALUES (?, ?, ?)').run(3, 'blog_public', '1');
+    // A serialized widget (its lengths count) and page-builder data (JSON-escaped addresses).
+    L.prepare('INSERT INTO wp_options VALUES (?, ?, ?)').run(4, 'widget_text', 'a:1:{s:3:"url";s:19:"https://shop.test/x";}');
+    L.prepare('INSERT INTO wp_posts VALUES (?, ?, ?)').run(1, 'See https://shop.test/a and https://shop.test/b', 'https://shop.test/?p=1');
+    L.prepare('INSERT INTO wp_postmeta VALUES (?, ?, ?, ?)').run(1, 1, '_elementor_data', '[{"url":"https:\\/\\/shop.test\\/x"}]');
+  };
+  fill('https://shop.test', 'https://shop.test');
+  const S = dbs[STAGING].db;
+  S.exec("INSERT INTO wp_options VALUES (1, 'siteurl', 'https://staging.shop.test'), (2, 'home', 'https://staging.shop.test'), (3, 'blog_public', '1'), (9, 'staging_only', 'kept?')");
+  // FilePilot's copy: each table made again in the other database, its rows with it.
+  const copy = async (from, to, o) => {
+    const A = dbs[from.file].db;
+    const B = dbs[to.file].db;
+    for (const t of o.tables) {
+      B.exec(`DROP TABLE IF EXISTS "${t}"`);
+      B.exec(A.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(t).sql);
+      for (const row of A.prepare(`SELECT * FROM "${t}"`).all()) {
+        const cols = Object.keys(row);
+        B.prepare(`INSERT INTO "${t}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]));
+      }
+    }
+  };
+  const P = await loadPlugin({ dir, files: { [LIVE]: 'SQLite format 3', [STAGING]: 'SQLite format 3' }, database: { query: (sql, params, spec) => dbs[spec.file].query(sql, params), copy } });
+  await P.runCommand('open-sqlite', [{ path: LIVE }]);
+  await P.runCommand('open-sqlite', [{ path: STAGING }]);
+  const opt = (name) => S.prepare('SELECT option_value FROM wp_options WHERE option_name = ?').get(name)?.option_value;
+
+  // The workflow block: staging's own address kept, search engines asked to stay away.
+  let r = await P.runStep('staging', { from: 'live.sqlite', to: 'staging.sqlite', address: '', hideFromSearch: true });
+  assert.match(r.message, /Copied live\.sqlite into staging\.sqlite: 4 tables, https:\/\/shop\.test became https:\/\/staging\.shop\.test in \d+ places/);
+  assert.equal(opt('home'), 'https://staging.shop.test');
+  assert.equal(opt('siteurl'), 'https://staging.shop.test');
+  assert.equal(opt('blog_public'), '0');
+  assert.equal(opt('widget_text'), 'a:1:{s:3:"url";s:27:"https://staging.shop.test/x";}', 'a serialized value, its length put right');
+  assert.ok(H.unserialize(opt('widget_text')));
+  assert.equal(S.prepare('SELECT post_content FROM wp_posts').get().post_content, 'See https://staging.shop.test/a and https://staging.shop.test/b');
+  assert.equal(S.prepare('SELECT meta_value FROM wp_postmeta').get().meta_value, '[{"url":"https:\\/\\/staging.shop.test\\/x"}]', 'page-builder data (JSON-escaped)');
+  assert.equal(opt('staging_only'), undefined, 'its wp_options was replaced by live’s');
+  // Live is as it was; staging was backed up first.
+  assert.equal(dbs[LIVE].db.prepare("SELECT option_value FROM wp_options WHERE option_name = 'home'").get().option_value, 'https://shop.test');
+  const stagingId = JSON.parse(P.record.settings.databases).find((x) => x.file === STAGING).id;
+  assert.equal(P.record.db.snapshots[`staging.sqlite (${stagingId})`][0].label, 'before a workflow copy');
+  assert.deepEqual(plain(P.record.db.copies.at(-1).tables), ['wp_options', 'wp_postmeta', 'wp_posts', 'wp_users']);
+
+  // Staging in a folder of the live site: its address holds the old one, never doubled.
+  fill('https://shop.test', 'https://shop.test');
+  r = await P.runStep('staging', { from: 'live.sqlite', to: 'staging.sqlite', address: 'https://shop.test/staging', hideFromSearch: false });
+  assert.equal(opt('home'), 'https://shop.test/staging');
+  assert.equal(opt('widget_text'), 'a:1:{s:3:"url";s:27:"https://shop.test/staging/x";}');
+  assert.equal(S.prepare('SELECT post_content FROM wp_posts').get().post_content, 'See https://shop.test/staging/a and https://shop.test/staging/b');
+  assert.equal(opt('blog_public'), '1', 'left as live has it when not asked');
+  assert.ok(!/__filepilot_address_/.test(JSON.stringify(S.prepare('SELECT * FROM wp_options').all())), 'no placeholder left');
+
+  // WordPress in /wp, the site at the root: siteurl keeps its /wp.
+  fill('https://shop.test/wp', 'https://shop.test');
+  await P.runStep('staging', { from: 'live.sqlite', to: 'staging.sqlite', address: 'https://staging.shop.test' });
+  assert.equal(opt('home'), 'https://staging.shop.test');
+  assert.equal(opt('siteurl'), 'https://staging.shop.test/wp');
+
+  // Find and replace, and running a .sql file, as blocks of their own.
+  r = await P.runStep('replace', { database: 'staging.sqlite', find: 'https://staging.shop.test', repl: 'https://qa.shop.test', onlyWordPress: true });
+  assert.match(r.message, /Replaced https:\/\/staging\.shop\.test in \d+ places of staging\.sqlite \(backed up first\)/);
+  assert.equal(S.prepare('SELECT meta_value FROM wp_postmeta').get().meta_value, '[{"url":"https:\\/\\/qa.shop.test\\/x"}]');
+  r = await P.runStep('restore', { database: 'staging.sqlite', file: P.place('C:/backups/staging.sql.gz') });
+  assert.match(r.message, /^Ran 10 statements of staging\.sql\.gz on staging\.sqlite \(backed up first\)/);
+  assert.equal(P.record.db.imports.at(-1).from, 'C:/backups/staging.sql.gz');
+  await assert.rejects(P.runStep('restore', { database: 'staging.sqlite', file: P.place('C:/backups/notes.txt') }), /\.sql or \.sql\.gz/);
+  await assert.rejects(P.runStep('staging', { from: 'live.sqlite', to: 'live.sqlite' }), /another database/);
+});
+
+test('Copy to staging in the server tab: the targets, staging read, backed up, copied, the address put right', async () => {
+  const shopWp = { ...WP, wp_options: { ...WP.wp_options, rows: [[1, 'siteurl', 'https://shop.test', 'yes'], [2, 'home', 'https://shop.test', 'yes']] } };
+  const stagingWp = { wp_options: { ...WP.wp_options, rows: [[1, 'siteurl', 'https://staging.shop.test', 'yes'], [2, 'home', 'https://staging.shop.test', 'yes']] }, wp_users: WP.wp_users, wp_posts: WP.wp_posts };
+  const options = (dbs) => (sql, params) => {
+    const m = sql.match(/^SELECT option_value FROM `(\w+)`\.`wp_options` WHERE option_name = \?/);
+    if (m) return { columns: [], rows: dbs[m[1]].wp_options.rows.filter((r) => r[1] === params[0]).map((r) => [r[2]]) };
+    return undefined;
+  };
+  const all = { shop: shopWp, staging: stagingWp };
+  const { P, log, act, id } = await devServer(all, options(all));
+  let html = await act('tool:staging');
+  assert.match(html, /<option value="[^"]+\|staging"[^>]*>staging · Dev<\/option>/, 'the other database on the server');
+  assert.ok(!/<option value="[^"]+\|shop"/.test(html), 'not itself');
+  html = await act('staging-pick', { target: `${id}|staging` });
+  assert.match(html, /name="tohome" value="https:\/\/staging\.shop\.test"/);
+  assert.match(html, /its wp_ tables are replaced by these, and its address is kept/);
+  log.length = 0;
+  html = await act('staging-run', { target: `${id}|staging`, tohome: 'https://staging.shop.test', hide: true });
+  assert.match(html, /Copied 3 tables into staging; https:\/\/shop\.test became https:\/\/staging\.shop\.test in 0 places; search engines are asked to stay away/);
+  assert.equal(P.record.db.snapshots[`staging (${id})`][0].label, 'before copying shop into it');
+  const copy = P.record.db.copies.at(-1);
+  assert.deepEqual(plain(copy.tables).sort(), ['wp_actionscheduler_actions', 'wp_options', 'wp_postmeta', 'wp_posts', 'wp_users'].filter((t) => t in shopWp).sort());
+  assert.notEqual(copy.from, copy.to);
+  const sets = log.filter((x) => x.sql.startsWith('UPDATE `staging`.`wp_options` SET option_value = ?')).map((x) => plain(x.params));
+  assert.deepEqual(sets, [['https://staging.shop.test', 'home'], ['https://staging.shop.test', 'siteurl'], ['0', 'blog_public']]);
+});
+
+test('on a production server every change asks first, and says it is production', () => {
+  const html = [
+    '<button data-action="col-save" class="primary">Save</button>',
+    '<button data-action="col-drop:2" data-confirm="Remove the column x?" data-confirm-label="Remove">Remove</button>',
+    '<button data-action="empty-table" data-confirm="Remove every row? This is a production server.">Empty it</button>',
+    '<button data-action="wp:password:5">Set</button>',
+    '<button data-action="wp:count">Count them</button>',
+    '<button data-action="view:structure">Structure</button>',
+    '<button data-action="adduser" disabled>Add</button>',
+  ].join('');
+  const out = H.guardProduction(html);
+  assert.match(out, /data-action="col-save" class="primary" data-confirm="Save: This is a production server\. Go ahead\?" data-confirm-label="Save"/);
+  assert.match(out, /data-confirm="Remove the column x\? This is a production server\."/);
+  assert.equal((out.match(/production server/g) || []).length, 4, 'said once each, not twice where it was already');
+  assert.match(out, /<button data-action="wp:count">Count them<\/button>/, 'reading is not asked');
+  assert.match(out, /<button data-action="view:structure">Structure<\/button>/);
+  assert.match(out, /<button data-action="adduser" disabled>Add<\/button>/);
 });
