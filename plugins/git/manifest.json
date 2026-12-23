@@ -16,7 +16,8 @@
       "id": "commits",
       "title": "Git",
       "icon": "GitBranch",
-      "folderView": "bar"
+      "folderView": "bar",
+      "shortcut": "Ctrl+Alt+G"
     },
     {
       "id": "history",

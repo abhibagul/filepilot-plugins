@@ -913,6 +913,11 @@ table.dbx-st code, .dbx-links code, .dbx-chips code { font: 11.5px 'Fira Code', 
 .dbx-warn { color: var(--fp-warn); }
 .dbx-extra { font-size: 11px; color: var(--fp-muted); margin-left: 4px; }
 .dbx-acts { width: 1%; white-space: nowrap; text-align: right; }
+/* The row's buttons stay in view when a narrow table scrolls sideways. */
+table.dbx-st td.dbx-acts, table.dbx-st th:last-child { position: sticky; right: 0; z-index: 1; }
+table.dbx-st td.dbx-acts { background: var(--fp-card); box-shadow: -8px 0 8px -8px rgba(0,0,0,.18); }
+table.dbx-st tbody tr:hover td.dbx-acts { background: var(--fp-hover); }
+tr.dbx-editrow td.dbx-acts { background: color-mix(in srgb, var(--fp-brand) 7%, var(--fp-card)) !important; }
 .dbx-acts > button + button { margin-left: 4px; }
 button.dbx-ib { width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: var(--fp-muted); justify-content: center; }
 button.dbx-ib:hover { background: var(--fp-sunken); color: var(--fp-text); }

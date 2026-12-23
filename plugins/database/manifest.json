@@ -17,7 +17,8 @@
       "id": "databases",
       "title": "Databases",
       "icon": "Database",
-      "server": true
+      "server": true,
+      "shortcut": "Ctrl+Alt+D"
     },
     {
       "id": "browser",
@@ -37,7 +38,8 @@
         "where": [
           "file-menu",
           "palette"
-        ]
+        ],
+        "shortcut": "Ctrl+Alt+Shift+D"
       },
       {
         "id": "open-sqlite",

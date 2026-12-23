@@ -3,6 +3,7 @@
 ## 1.2.0
 
 - **History**: drag the edge between the commit list and a commit's files to give either more room; FilePilot keeps the width. (Needs FilePilot 0.9.1; before that the list keeps its width.)
+- **Ctrl+Alt+G** shows the Git panel (with FilePilot 0.9.1).
 
 ## 1.1.0
 
