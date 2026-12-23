@@ -12,6 +12,15 @@
 - **Workflow blocks**: run a .sql file (restore), copy into another database, find and replace, WordPress: copy a site to staging; each backs the database up first.
 - On a **production** server every change asks first.
 - On PostgreSQL a row added in the grid can be undone.
+- **Every common version**: questions asked in the form the server's version knows: PostgreSQL 9.6 and 10 (no identity or generated columns, no procedures), MySQL 5.6 and MariaDB 10.1 (triggers), CockroachDB (tables without sizes, its own schemas hidden); partitions under their table (PostgreSQL 10+).
+- Generated columns (MySQL, MariaDB, PostgreSQL 12+, SQLite) and numbered keys are never written (edit, Duplicate row, Undo, CSV).
+- Rows not sorted come in key order: pages no longer repeat or skip rows, and an edited row stays in its place (PostgreSQL).
+- A MySQL column changed in Structure keeps its character set, collation, ON UPDATE and comment; a generated column is changed with SQL.
+- SQL tab transactions: one that fails is rolled back (PostgreSQL would otherwise refuse everything on that connection); while one is open, other changes wait; closing its tab rolls it back; a failed commit says nothing was saved.
+- Find and replace leaves values it cannot read safely (PHP references, enums, damaged ones) as they are and says how many, instead of breaking them; counts only what it replaced.
+- Copy to staging puts a multisite's domains and paths right too.
+- Faster with big databases: Compare counts 50 tables a round trip, CSV rows go in 100 to an INSERT, Ctrl+P lists a server's databases in one question, very long table lists are drawn in part; PostgreSQL indexes on big tables built CONCURRENTLY.
+- Fixed: a contains filter and column defaults with a backslash (MySQL); SELECT … FOR UPDATE taken for a change; a table list that failed once kept as empty; a MySQL SET column offered as a single choice; a half-made MySQL user left without rights.
 - Fixed: an empty bar along the bottom of the database tab. **Ctrl+P** is now a button beside Find a table.
 
 ## 1.0.0

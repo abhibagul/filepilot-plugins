@@ -55,7 +55,11 @@ test('find and replace keeps serialized values valid', () => {
   assert.equal(H.replaceIn('O:8:"stdClass":1:{s:1:"u";s:3:"old";}', 'old', 'newer'), 'O:8:"stdClass":1:{s:1:"u";s:5:"newer";}');
   // Not serialized (or broken): a plain replace.
   assert.equal(H.replaceIn('see http://old.test now', 'http://old.test', 'X'), 'see X now');
-  assert.equal(H.replaceIn('s:99:"short";', 'short', 'long'), 's:99:"long";');
+  // Serialized but unreadable (a wrong length, a PHP reference): left as it is, never broken further.
+  assert.equal(H.replaceIn('s:99:"short";', 'short', 'long'), 's:99:"short";');
+  assert.equal(H.replaceIn('a:1:{i:0;R:1;}http://old', 'http://old', 'X'), 'a:1:{i:0;R:1;}http://old');
+  // Plain text that starts like it (no length) is plain text.
+  assert.equal(H.replaceIn('s: see http://old', 'http://old', 'X'), 's: see X');
   assert.equal(H.likeAnywhere('50%_a!'), '%50!%!_a!!%');
 });
 
@@ -336,8 +340,9 @@ function pretendServer(dbs, log, extra = () => undefined) {
     if (sql.startsWith('SHOW CREATE')) return { columns: [], rows: [['t', 'CREATE TABLE …']] };
     if (sql.includes('KEY_COLUMN_USAGE')) return { columns: [], rows: [] };
     if (sql.startsWith('START TRANSACTION')) {
-      const n = sql.split(';\n').length - 2;
-      return [{ columns: [], rows: [] }, ...Array.from({ length: n }, () => ({ columns: [], rows: [], rowsAffected: 1, lastInsertId: 7 })), { columns: [], rows: [] }];
+      // Each statement changes one row; an INSERT of many rows, as many as it carries.
+      const stmts = sql.split(';\n').slice(1, -1);
+      return [{ columns: [], rows: [] }, ...stmts.map((s) => ({ columns: [], rows: [], rowsAffected: /^INSERT/.test(s) ? (s.match(/\), \(/g) || []).length + 1 : 1, lastInsertId: 7 })), { columns: [], rows: [] }];
     }
     if (/^(UPDATE|DELETE|INSERT|ALTER|CREATE|DROP)/.test(sql)) return { columns: [], rows: [], rowsAffected: 1 };
     if (sql.startsWith('SELECT COUNT(*) FROM `')) {
@@ -474,7 +479,8 @@ test('links between rows, quick open, pins; a CSV file into a table', async () =
   log.length = 0;
   html = await act('csv-run', { 'map:0': 'user_login', 'map:1': 'user_email', 'map:2': '', skipKnown: true });
   const tx = log.find((x) => x.sql.startsWith('START TRANSACTION'));
-  assert.equal(tx.sql, 'START TRANSACTION;\nINSERT INTO `shop`.`wp_users` (`user_login`, `user_email`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `user_login` = `user_login`;\nINSERT INTO `shop`.`wp_users` (`user_login`, `user_email`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `user_login` = `user_login`;\nCOMMIT;');
+  // One INSERT of many rows (the server parses one statement, not one a row).
+  assert.equal(tx.sql, 'START TRANSACTION;\nINSERT INTO `shop`.`wp_users` (`user_login`, `user_email`) VALUES (?, ?), (?, ?) ON DUPLICATE KEY UPDATE `user_login` = `user_login`;\nCOMMIT;');
   assert.deepEqual(plain(tx.params), ['cy', 'cy@shop.test', 'dee', ''], 'user_email may not be empty: kept as empty text');
   assert.match(html, /Imported 2 rows into wp_users/);
   assert.deepEqual(plain(P.record.db.snapshotTables), [['wp_users']]);
@@ -1198,4 +1204,145 @@ test('fast: a table described in one round trip; rows kept for clicks that chang
   await act('run', { sql: 'ALTER TABLE wp_posts ADD COLUMN x int' });
   await act(html.match(/data-action="(tab:[^"]*wp_posts)"/)[1]);
   assert.equal(describes(), d0 + 1, 'a table changed: described again');
+});
+
+test('versions: queries for the server they run on (MySQL 5.6, MariaDB 10.1, PostgreSQL 9.6 and 10, CockroachDB)', async () => {
+  // serverOf reads the version FilePilot gave; unknown: taken as current.
+  const ctx = vm.createContext({ module: { exports: {} }, FilePilotAPI: new Proxy({}, { get: () => () => {} }), TextEncoder, TextDecoder });
+  vm.runInContext(await readFile(new URL('index.js', dir), 'utf8'), ctx);
+  const X = ctx.module.exports;
+  const at = (server) => {
+    vm.runInContext(`opened.set('x', { handle: 'h', info: { server: ${JSON.stringify(server)} } });`, ctx);
+    return X.serverOf({ id: 'x', engine: 'postgres' });
+  };
+  assert.equal(at('PostgreSQL 9.6.24').atLeast(10), false);
+  assert.equal(at('PostgreSQL 12.1').atLeast(12), true);
+  assert.equal(at('MariaDB 10.1.48').kind, 'mariadb');
+  assert.equal(at('CockroachDB 13.0.0').cockroach, true);
+  vm.runInContext("opened.delete('x');", ctx);
+  assert.equal(X.serverOf({ id: 'x', engine: 'postgres' }).atLeast(99), true, 'not known yet: as a current server');
+});
+
+test('PostgreSQL 9.6: tables listed and described without what it lacks (relispartition, identity and generated columns)', async () => {
+  const log = [];
+  const P = await loadPlugin({
+    dir,
+    connections: [{ id: 'p1', name: 'Old', protocol: 'sftp' }],
+    database: {
+      server: 'PostgreSQL 9.6.24',
+      query: (sql) => {
+        log.push(sql);
+        // What 9.6 does not have.
+        if (/relispartition|attidentity|attgenerated|prokind/.test(sql)) throw new Error('column does not exist');
+        if (sql.startsWith('SELECT nspname FROM pg_namespace')) return { columns: [], rows: [['public']] };
+        if (sql.startsWith('SELECT c.relname')) return { columns: [], rows: [['orders', 'r', 10, 8192]] };
+        if (sql.startsWith('SELECT a.attname, format_type')) return { columns: [], rows: [['id', 'integer', false, "nextval('orders_id_seq'::regclass)", '', '']] };
+        if (sql.startsWith('SELECT a.attname FROM pg_index')) return { columns: [], rows: [['id']] };
+        if (sql.startsWith('SELECT * FROM "public"."orders"')) return { columns: [{ name: 'id', type: 'INT4' }], rows: [[1]] };
+        return { columns: [], rows: [] };
+      },
+    },
+  });
+  await P.panelAction('databases', 'add-save', { label: 'old', engine: 'postgres', via: 'p1', host: '', user: 'u', password: 'pw', database: 'shop', tls: 'prefer' }, {});
+  const place = { state: P.record.tabs.at(-1).state };
+  let html = await P.renderPanel('browser', place);
+  assert.match(html, />orders</, 'its tables listed');
+  html = await P.panelAction('browser', html.match(/data-action="(open:[^"]+)"/)[1], {}, place).then((r) => r.html);
+  assert.ok(!/Could not show it/.test(html), 'described');
+  assert.equal(P.record.grids.rows.columns[0].readOnly, true, 'a serial key: numbered by itself');
+  html = await P.panelAction('browser', 'tool:routines', {}, place).then((r) => r.html);
+  assert.ok(log.some((s) => /NOT p\.proisagg AND NOT p\.proiswindow/.test(s)), 'routines asked without prokind');
+  await P.panelAction('browser', 'tool:newtable', {}, place);
+  html = await P.panelAction('browser', 'newtable-preview', { tname: 'x', c0name: 'id', c0type: 'bigint', c0null: false, autoId: true }, place).then((r) => r.html);
+  assert.match(html, /&quot;id&quot; bigserial PRIMARY KEY/, 'a serial, not an identity column');
+});
+
+test('MySQL: a column changed keeps its character set, collation, ON UPDATE and comment; a generated one is not changed in the form', () => {
+  const create = "CREATE TABLE `t` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `title` varchar(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci NOT NULL DEFAULT '' COMMENT 'it''s the title',\n  `changed` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n  PRIMARY KEY (`id`)\n)";
+  const old = (name, type) => ({ name, type, nullable: false, def: '', auto: false });
+  assert.deepEqual(plain(H.alterColumnSql('mysql', '`t`', old('title', 'varchar(100)'), { name: 'title', type: 'varchar(200)', nullable: false, def: "''" }, H.columnLine(create, 'title'))), ["ALTER TABLE `t` CHANGE COLUMN `title` `title` varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci NOT NULL DEFAULT '' COMMENT 'it''s the title'"]);
+  assert.deepEqual(plain(H.alterColumnSql('mysql', '`t`', old('changed', 'timestamp'), { name: 'changed', type: 'timestamp', nullable: false, def: 'CURRENT_TIMESTAMP' }, H.columnLine(create, 'changed'))), ['ALTER TABLE `t` CHANGE COLUMN `changed` `changed` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP']);
+  // A number has no character set.
+  assert.ok(!/CHARACTER SET/.test(H.alterColumnSql('mysql', '`t`', old('title', 'varchar(100)'), { name: 'title', type: 'int', nullable: true, def: '' }, H.columnLine(create, 'title'))[0]));
+});
+
+test('rows: in key order when not sorted, contains sent as a value, generated columns and numbered keys never written, cut values never put back', async () => {
+  const gen = { shop: { wp_t: { cols: [['id', 'int', false, 'PRI', 'auto_increment'], ['name', 'varchar(20)', true], ['upper_name', 'varchar(20)', true, '', 'VIRTUAL GENERATED']], rows: [[1, 'a\\b', 'A\\B'], [2, 'x', 'X']] }, wp_options: WP.wp_options, wp_users: WP.wp_users, wp_posts: WP.wp_posts } };
+  const { P, log, act, openTable } = await devServer(gen);
+  await openTable('wp_t');
+  assert.match(log.find((x) => x.sql.startsWith('SELECT * FROM `shop`.`wp_t`')).sql, /ORDER BY `id` LIMIT/, 'in key order');
+  const g = P.record.grids.rows;
+  assert.equal(g.columns.find((c) => c.name === 'upper_name').readOnly, true, 'a generated column is not typed in');
+  // Duplicate row copies id and the generated value: neither is written.
+  await act('grid-preview', { grid: 'rows', changes: JSON.stringify({ inserts: [{ values: { 0: 1, 1: 'a', 2: 'A' } }] }) });
+  assert.equal(P.record.grids.rows.preview, "INSERT INTO `shop`.`wp_t` (`name`) VALUES ('a');");
+  // MySQL shows a backslash doubled, as FilePilot writes it.
+  await act('grid-preview', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 0, values: { 1: 'c:\\new' } }] }) });
+  assert.equal(P.record.grids.rows.preview, "UPDATE `shop`.`wp_t` SET `name` = 'c:\\\\new' WHERE `id` = 1 LIMIT 1;");
+  // Contains: a value, not text in the SQL.
+  log.length = 0;
+  await act('filter-add', { fcol: 'name', fop: 'contains', fval: "a\\b'%" });
+  const sel = log.find((x) => x.sql.startsWith('SELECT * FROM `shop`.`wp_t`'));
+  assert.match(sel.sql, /WHERE CAST\(`name` AS CHAR\) LIKE \? ESCAPE '!'/);
+  assert.deepEqual(plain(sel.params), ["%a\\b'!%%"]);
+  // A cut-off value (over 256 KB) is never written back by Undo.
+  const stmts = H.changeStatements('mysql', { table: { db: 'shop', name: 't' }, shown: { columns: [{ name: 'id' }, { name: 'body' }], rows: [[1, { $text: 'cut…', size: 900000 }]] }, gridCols: ['id', 'body'] }, { columns: [{ name: 'id', auto: true }, { name: 'body' }], pk: ['id'] }, { updates: [{ row: 0, values: { 1: 'new' } }], deletes: [0] });
+  assert.equal(stmts[0].undo, null, 'no undo for a change to a cut value');
+  assert.equal(stmts[1].undo, null, 'no undo for deleting a row with a cut value');
+});
+
+test('SQL tab transactions: one that fails is rolled back; while one is open, other changes wait; closing rolls it back', async () => {
+  const { log, act, openTable, html: first } = await devServer({ shop: WP }, (sql) => (sql.endsWith('UPDATE bad SET x = 1 WHERE id = 1') ? Promise.reject(new Error("Table 'bad' doesn't exist")) : undefined));
+  let html = await act('new-query');
+  await act('tx');
+  log.length = 0;
+  html = await act('run', { sql: 'UPDATE bad SET x = 1 WHERE id = 1' });
+  assert.ok(log.some((x) => x.sql === 'ROLLBACK'), 'the transaction it began is rolled back');
+  assert.match(html, /Nothing was kept: the transaction was rolled back/);
+  assert.ok(!/In a transaction/.test(html));
+  // One that worked stays open: another tab's change waits.
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'x' WHERE ID = 10" });
+  assert.match(html, /In a transaction/);
+  const q1 = html.match(/data-action="tab:(q\d+)"/)[1];
+  await openTable('wp_posts');
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 0, values: { 2: 'y' } }] }) });
+  assert.match(html, /Query 1 has a transaction open on this database: Commit or Roll back there first/);
+  // Closing it asks first, then rolls it back.
+  assert.match(html, new RegExp(`data-action="close:${q1}"[^>]*data-confirm="Its transaction is still open`));
+  log.length = 0;
+  html = await act(`close:${q1}`);
+  assert.ok(log.some((x) => x.sql === 'ROLLBACK'));
+  assert.match(html, /closed and its transaction rolled back/);
+  void first;
+});
+
+test('find and replace: values it cannot read safely are left, and said; a multisite copy to staging puts its domains right', async () => {
+  const S = await realSqlite();
+  S.db.exec(`CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY, option_name TEXT, option_value TEXT);
+    CREATE TABLE wp_users (ID INTEGER PRIMARY KEY); CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY, post_content TEXT);
+    INSERT INTO wp_options VALUES (1, 'home', 'https://shop.test'), (2, 'siteurl', 'https://shop.test'), (3, 'broken', 's:99:"https://shop.test";'), (4, 'fine', 's:17:"https://shop.test";');`);
+  const P = await loadPlugin({ dir, files: { '/data/s.sqlite': 'x' }, database: { query: S.query } });
+  await P.runCommand('open-sqlite', [{ path: '/data/s.sqlite' }]);
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (a, v = {}) => (await P.panelAction('browser', a, v, place)).html;
+  await P.renderPanel('browser', place);
+  await act('tool:replace');
+  let html = await act('replace-run', { find: 'https://shop.test', repl: 'https://new.test', onlyPrefix: true });
+  assert.match(html, /1 value were left as they are: saved by PHP in a form FilePilot cannot read safely/);
+  assert.equal(S.db.prepare("SELECT option_value v FROM wp_options WHERE option_name = 'broken'").get().v, 's:99:"https://shop.test";', 'not made worse');
+  assert.equal(S.db.prepare("SELECT option_value v FROM wp_options WHERE option_name = 'fine'").get().v, 's:16:"https://new.test";');
+  assert.match(html, /Replaced: 3 values/, 'counted: only what was replaced');
+});
+
+test('changesData: a locking read and SHOW CREATE change nothing; long table lists are drawn in part', async () => {
+  assert.equal(H.changesData('SELECT * FROM t WHERE id = 1 FOR UPDATE'), false);
+  assert.equal(H.changesData('SELECT * FROM t FOR NO KEY UPDATE'), false);
+  assert.equal(H.changesData('SHOW CREATE TABLE t'), false);
+  assert.equal(H.changesData('UPDATE t SET a = 1'), true);
+  const many = { shop: Object.fromEntries(Array.from({ length: 450 }, (_, i) => [`t${String(i).padStart(3, '0')}`, { cols: [['id', 'int', false, 'PRI']], rows: [] }])) };
+  const { act, html } = await devServer(many);
+  assert.equal((html.match(/data-filter-item="tables"/g) || []).length, 400);
+  assert.match(html, /Show all 450 tables/);
+  const all = await act(html.match(/data-action="(all-tables:[^"]+)"/)[1]);
+  assert.equal((all.match(/data-filter-item="tables"/g) || []).length, 450);
 });

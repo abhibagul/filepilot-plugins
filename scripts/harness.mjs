@@ -128,7 +128,8 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
     const kind = engine === 'mariadb' ? 'mysql' : engine;
     dbOpenHandles.set(handle, { spec: JSON.parse(JSON.stringify(spec)), production });
     record.db.opened.push({ handle, ...JSON.parse(JSON.stringify(spec)) });
-    const server = { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
+    // database.server: the server as FilePilot would report it (e.g. 'PostgreSQL 9.6.24'), to test older versions.
+    const server = database.server || { mysql: engine === 'mariadb' ? 'MariaDB 10.11' : 'MySQL 8.0', postgres: 'PostgreSQL 16', sqlite: 'SQLite 3.45' }[kind];
     return { handle, engine: kind, server, version: server.split(' ')[1], database: engine === 'sqlite' ? spec.file : spec.database ?? null, tunnel: !!spec.via, production, name: `${spec.database || spec.file || engine}` };
   };
 

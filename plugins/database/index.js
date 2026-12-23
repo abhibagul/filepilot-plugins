@@ -8,6 +8,8 @@
 // export and run SQL.
 
 const PAGE_SIZES = [50, 100, 500];
+/** Tables drawn in the list per database (the rest on request): a click stays quick with thousands. */
+const TREE_MAX = 400;
 const SQL_ROWS = 500;
 const HISTORY = 20;
 
@@ -235,6 +237,9 @@ function replaceIn(text, find, repl) {
   const s = String(text);
   if (!find || !s.includes(find)) return s;
   const parsed = /^[aOsbidN][:;]/.test(s) ? unserialize(s) : null;
+  // Looks serialized but cannot be read (PHP references R:, enums E:, custom objects C:, or already broken):
+  // a plain replace would break its byte lengths and WordPress would lose the setting. Left as it is.
+  if (!parsed && /^(a:\d+:\{|O:\d+:"|s:\d+:"|C:\d+:"|E:\d+:")/.test(s)) return s;
   if (!parsed) return s.split(find).join(repl);
   const walk = (v) => {
     if (v.t === 's') return { t: 's', v: replaceIn(v.v, find, repl) };
@@ -274,7 +279,9 @@ function changesData(sql) {
   const words = String(sql)
     .replace(/--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
     .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`/g, "''")
-    .toUpperCase();
+    .toUpperCase()
+    // A locking read (SELECT … FOR UPDATE), MySQL's ON UPDATE in a SHOW, and SHOW CREATE change nothing.
+    .replace(/\bFOR\s+(NO\s+KEY\s+)?(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bSHOW\s+CREATE\b/g, ' ');
   return /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|RENAME|GRANT|REVOKE|MERGE|CALL|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|SET)\b/.test(words);
 }
 
@@ -360,13 +367,25 @@ function specOf(e) {
   return { readOnly: e.readOnly || undefined, engine: e.engine, host: e.host || (e.via ? '127.0.0.1' : ''), port: e.port || undefined, user: e.user, secret: `pw-${e.id}`, database: e.database || undefined, tls: e.tls || undefined, via: e.via || undefined };
 }
 
+/** Databases being opened now: a second call waits for the first. */
+const opening = new Map();
+
 async function connect(e, opener) {
   const have = opened.get(e.id);
   if (have) return have;
-  const info = opener ? await opener(specOf(e)) : await FilePilotAPI.db.open(specOf(e));
-  const o = { handle: info.handle, info };
-  opened.set(e.id, o);
-  return o;
+  if (opening.has(e.id)) return opening.get(e.id);
+  const p = (async () => {
+    const info = opener ? await opener(specOf(e)) : await FilePilotAPI.db.open(specOf(e));
+    const o = { handle: info.handle, info };
+    opened.set(e.id, o);
+    return o;
+  })();
+  opening.set(e.id, p);
+  try {
+    return await p;
+  } finally {
+    opening.delete(e.id);
+  }
 }
 
 /** Run SQL on a saved database; a connection that went away is opened again, once. */
@@ -397,13 +416,29 @@ async function containers(e) {
       .filter((d) => !['information_schema', 'performance_schema', 'mysql', 'sys'].includes(d));
   }
   if (engine === 'postgres') {
-    const r = await q(e, "SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%' ORDER BY nspname = 'public' DESC, nspname");
+    const r = await q(e, "SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'crdb_internal', 'pg_extension') AND nspname NOT LIKE 'pg_toast%' AND nspname NOT LIKE 'pg_temp%' ORDER BY nspname = 'public' DESC, nspname");
     return rowsOf(r).map((x) => String(x[0]));
   }
   return [];
 }
 
 const engineOf = (e) => (e.engine === 'mariadb' ? 'mysql' : e.engine);
+
+/**
+ * The server a saved database is on, as FilePilot reported it when it opened
+ * ("MariaDB 10.11.6", "PostgreSQL 9.6.24", "CockroachDB 13.0.0"): its kind and
+ * version. atLeast(major, minor) is true when the version is not known yet:
+ * most people run recent servers.
+ */
+function serverOf(e) {
+  const o = opened.get(e.id);
+  const s = String((o && o.info && o.info.server) || '');
+  const kind = /^MariaDB/i.test(s) ? 'mariadb' : /^MySQL/i.test(s) ? 'mysql' : /^CockroachDB/i.test(s) ? 'cockroach' : /^PostgreSQL/i.test(s) ? 'postgres' : /^SQLite/i.test(s) ? 'sqlite' : engineOf(e);
+  const m = s.match(/(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  const v = m ? [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)] : null;
+  const atLeast = (a, b = 0, c = 0) => !v || v[0] > a || (v[0] === a && (v[1] > b || (v[1] === b && v[2] >= c)));
+  return { kind, version: v, atLeast, cockroach: kind === 'cockroach', mariadb: kind === 'mariadb' };
+}
 
 /** Tables (and views) of a database / schema: [{ name, type, rows, size }]. */
 async function tables(e, where) {
@@ -413,8 +448,11 @@ async function tables(e, where) {
     return rowsOf(r).map((x) => ({ name: String(x[0]), db: where, type: /VIEW/i.test(String(x[1])) ? 'view' : 'table', rows: x[2] === null ? null : Number(x[2]), size: x[3] === null ? null : Number(x[3]) }));
   }
   if (engine === 'postgres') {
-    const r = await q(e, "SELECT c.relname, c.relkind, c.reltuples::bigint, pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relkind IN ('r', 'p', 'v', 'm', 'f') ORDER BY c.relname", [where]);
-    return rowsOf(r).map((x) => ({ name: String(x[0]), schema: where, type: ['v', 'm'].includes(String(x[1])) ? 'view' : 'table', rows: Number(x[2]) < 0 ? null : Number(x[2]), size: Number(x[3]) || null }));
+    const sv = serverOf(e);
+    const parts = sv.kind === 'postgres' && sv.atLeast(10) ? ' AND NOT c.relispartition' : '';
+    const list = (size) => q(e, `SELECT c.relname, c.relkind, c.reltuples::bigint, ${size ? 'pg_total_relation_size(c.oid)' : 'NULL'} FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ? AND c.relkind IN ('r', 'p', 'v', 'm', 'f')${parts} ORDER BY c.relname`, [where]);
+    const r = await list(!sv.cockroach).catch((err) => (sv.cockroach ? Promise.reject(err) : list(false)));
+    return rowsOf(r).map((x) => ({ name: String(x[0]), schema: where, type: ['v', 'm'].includes(String(x[1])) ? 'view' : 'table', rows: x[2] === null || Number(x[2]) < 0 ? null : Number(x[2]), size: Number(x[3]) || null }));
   }
   const r = await q(e, "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name");
   return rowsOf(r).map((x) => ({ name: String(x[0]), type: String(x[1]) === 'view' ? 'view' : 'table', rows: null, size: null }));
@@ -422,22 +460,27 @@ async function tables(e, where) {
 
 const MYSQL_COLUMNS = 'SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION';
 const MYSQL_LINKS = 'SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL';
-const MYSQL_TRIGGERS = 'SELECT TRIGGER_NAME, CONCAT(ACTION_TIMING, \' \', EVENT_MANIPULATION), ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY ACTION_ORDER';
-const PG_COLUMNS = 'SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = ?::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum';
+// Ordered without ACTION_ORDER: that column is MySQL 5.7 / MariaDB 10.2 and later.
+const MYSQL_TRIGGERS = 'SELECT TRIGGER_NAME, CONCAT(ACTION_TIMING, \' \', EVENT_MANIPULATION), ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY ACTION_TIMING DESC, EVENT_MANIPULATION, TRIGGER_NAME';
+/** A PostgreSQL table's columns: identity (PostgreSQL 10+) and generated (12+) only where the server has those. */
+const pgColumns = (sv) => `SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid), ${sv.atLeast(10) ? 'a.attidentity' : "''"}, ${sv.atLeast(12) ? 'a.attgenerated' : "''"} FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = ?::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`;
 const PG_KEY = 'SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indrelid = ?::regclass AND i.indisprimary';
 const PG_INDEXES = 'SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = ? AND tablename = ? ORDER BY indexname';
 const PG_LINKS = "SELECT a.attname, cl.relname, af.attname FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] JOIN pg_class cl ON cl.oid = c.confrelid JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = c.confkey[1] WHERE c.contype = 'f' AND c.conrelid = ?::regclass";
 
 /** A MySQL table described from the rows of COLUMNS, SHOW INDEX and SHOW CREATE. */
 function mysqlDescribed(colRows, idxRows, createRows) {
-  const columns = colRows.map((x) => ({ name: String(x[0]), type: String(x[1]), nullable: x[2] === 'YES', def: x[3], key: String(x[4] || ''), extra: String(x[5] || ''), auto: /auto_increment/i.test(String(x[5] || '')) }));
+  // Generated columns: "VIRTUAL GENERATED", "STORED GENERATED" (MySQL 5.7+, MariaDB 10.2+), "VIRTUAL", "PERSISTENT" (MariaDB 10.1); not MySQL 8's "DEFAULT_GENERATED".
+  const columns = colRows.map((x) => ({ name: String(x[0]), type: String(x[1]), nullable: x[2] === 'YES', def: x[3], key: String(x[4] || ''), extra: String(x[5] || ''), auto: /auto_increment/i.test(String(x[5] || '')), generated: /(^|\s)(VIRTUAL|STORED|PERSISTENT)(\s|$)/i.test(String(x[5] || '')) }));
   const byName = new Map();
   for (const x of idxRows) {
     const k = String(x[2]);
-    if (!byName.has(k)) byName.set(k, { name: k, unique: Number(x[1]) === 0, columns: [] });
-    byName.get(k).columns.push(String(x[4]));
+    if (!byName.has(k)) byName.set(k, { name: k, unique: Number(x[1]) === 0, columns: [], names: [] });
+    byName.get(k).names.push(x[4] === null || x[4] === undefined ? '' : String(x[4]));
+    // A functional index (MySQL 8.0.13+) has no column but an expression; a prefix (meta_key(191)) its length.
+    byName.get(k).columns.push(x[4] === null || x[4] === undefined ? `(${x[14] || 'expression'})` : `${x[4]}${x[7] ? `(${x[7]})` : ''}`);
   }
-  const pk = byName.get('PRIMARY')?.columns || [];
+  const pk = byName.get('PRIMARY')?.names || [];
   return { columns, pk, indexes: [...byName.values()], create: String((createRows[0] || [])[1] || '') };
 }
 
@@ -445,7 +488,8 @@ function mysqlDescribed(colRows, idxRows, createRows) {
 function pgDescribed(t, colRows, pkRows, idxRows, viewDef) {
   const engine = 'postgres';
   const pk = pkRows.map((x) => String(x[0]));
-  const columns = colRows.map((x) => ({ name: String(x[0]), type: String(x[1]), nullable: x[2] === true, def: x[3], key: pk.includes(String(x[0])) ? 'PRI' : '', extra: x[4] ? 'identity' : '', auto: !!x[4] || /nextval\(/.test(String(x[3] || '')) }));
+  // attidentity 'a' / 'd' (10+), attgenerated 's' (12+).
+  const columns = colRows.map((x) => ({ name: String(x[0]), type: String(x[1]), nullable: x[2] === true, def: x[3], key: pk.includes(String(x[0])) ? 'PRI' : '', extra: x[5] === 's' ? 'generated' : x[4] ? 'identity' : '', auto: !!x[4] || /nextval\(/.test(String(x[3] || '')), generated: x[5] === 's' }));
   const indexes = idxRows.map((x) => ({ name: String(x[0]), unique: /UNIQUE/i.test(String(x[1])), columns: [], def: String(x[1]) }));
   const create =
     viewDef !== null && viewDef !== undefined
@@ -480,7 +524,7 @@ async function describeFast(e, t) {
       if (r) return { ...mysqlDescribed(r[0].rows, r[1].rows, r[2].rows), links: r[3].rows };
     } else if (engine === 'postgres') {
       const ref = tableRef(engine, t);
-      const r = await batch(e, [PG_COLUMNS, PG_KEY, PG_INDEXES, PG_LINKS], [ref, ref, t.schema || 'public', t.name, ref]);
+      const r = await batch(e, [pgColumns(serverOf(e)), PG_KEY, PG_INDEXES, PG_LINKS], [ref, ref, t.schema || 'public', t.name, ref]);
       if (r) return { ...pgDescribed(t, r[0].rows, r[1].rows, r[2].rows, null), links: r[3].rows };
     }
   }
@@ -505,14 +549,17 @@ async function describe(e, t) {
     return mysqlDescribed(rowsOf(cols), rowsOf(idx), rowsOf(create));
   }
   if (engine === 'postgres') {
-    const cols = await q(e, PG_COLUMNS, [tableRef(engine, t)]);
+    const cols = await q(e, pgColumns(serverOf(e)), [tableRef(engine, t)]);
     const pkr = await q(e, PG_KEY, [tableRef(engine, t)]).catch(() => []);
     const idx = await q(e, PG_INDEXES, [t.schema || 'public', t.name]).catch(() => []);
     const view = t.type === 'view' ? String(first(await q(e, 'SELECT pg_get_viewdef(?::regclass, true)', [tableRef(engine, t)]).catch(() => [])) || '') : null;
     return pgDescribed(t, rowsOf(cols), rowsOf(pkr), rowsOf(idx), view);
   }
-  const info = await q(e, `PRAGMA table_info(${qi(engine, t.name)})`);
-  const columns = rowsOf(info).map((x) => ({ name: String(x[1]), type: String(x[2] || ''), nullable: !x[3], def: x[4], key: Number(x[5]) > 0 ? 'PRI' : '', extra: '', auto: false, pkOrder: Number(x[5]) }));
+  // table_xinfo (SQLite 3.26+) also says which columns are generated (hidden 2 or 3); hidden 1 is a virtual table's own.
+  const info = await q(e, `PRAGMA table_xinfo(${qi(engine, t.name)})`).catch(() => q(e, `PRAGMA table_info(${qi(engine, t.name)})`));
+  const columns = rowsOf(info)
+    .filter((x) => Number(x[6] || 0) !== 1)
+    .map((x) => ({ name: String(x[1]), type: String(x[2] || ''), nullable: !x[3], def: x[4], key: Number(x[5]) > 0 ? 'PRI' : '', extra: Number(x[6]) >= 2 ? 'generated' : '', auto: false, generated: Number(x[6]) >= 2, pkOrder: Number(x[5]) }));
   const pk = columns.filter((c) => c.pkOrder > 0).sort((a, b) => a.pkOrder - b.pkOrder).map((c) => c.name);
   const il = await q(e, `PRAGMA index_list(${qi(engine, t.name)})`).catch(() => []);
   const indexes = rowsOf(il).map((x) => ({ name: String(x[1]), unique: Number(x[2]) === 1, columns: [] }));
@@ -658,8 +705,34 @@ async function loadNodes(ws, list) {
 const nodeOf = (ws, key) => (ws.nodes || []).find((n) => n.key === key) || null;
 
 async function nodeTables(ws, node) {
-  if (!ws.tables[node.key]) ws.tables[node.key] = await tables(node.entry, node.where || undefined).catch((err) => ((ws.note = { kind: 'error', text: err.message }), []));
-  return ws.tables[node.key];
+  if (ws.tables[node.key]) return ws.tables[node.key];
+  try {
+    return (ws.tables[node.key] = await tables(node.entry, node.where || undefined));
+  } catch (err) {
+    // Not kept: a timeout is not "no tables"; the next draw asks again.
+    ws.note = { kind: 'error', text: `${node.label}: ${err.message || err}` };
+    return [];
+  }
+}
+
+/**
+ * The tables of several databases of one MySQL login, or schemas of one
+ * PostgreSQL database, in one question (Ctrl+P over a server's databases).
+ */
+async function nodesTables(ws, nodes) {
+  const byEntry = new Map();
+  for (const n of nodes) if (!ws.tables[n.key] && !n.error && engineOf(n.entry) === 'mysql') byEntry.set(n.entry, [...(byEntry.get(n.entry) || []), n]);
+  for (const [e, ns] of byEntry) {
+    if (ns.length < 2) continue;
+    const r = await q(e, `SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA IN (${ns.map(() => '?').join(', ')}) ORDER BY TABLE_SCHEMA, TABLE_NAME`, ns.map((n) => n.where), 20000).catch(() => null);
+    if (!r) continue;
+    for (const n of ns) ws.tables[n.key] = [];
+    for (const x of rowsOf(r)) {
+      const n = ns.find((y) => y.where === String(x[0]));
+      if (n) ws.tables[n.key].push({ name: String(x[1]), db: n.where, type: /VIEW/i.test(String(x[2])) ? 'view' : 'table', rows: x[3] === null ? null : Number(x[3]), size: x[4] === null ? null : Number(x[4]) });
+    }
+  }
+  for (const n of nodes) if (!n.error) await nodeTables(ws, n);
 }
 
 function openTableTab(ws, node, t) {
@@ -695,14 +768,20 @@ async function loadRows(e, tab, d) {
   }
   for (const f of tab.filters) {
     if (f.raw) conds.push(`(${f.raw})`);
-    else if (f.isNull) conds.push(`${qi(engine, f.column)} IS NULL`);
+    else if (f.contains !== undefined) {
+      conds.push(`${engine === 'postgres' ? `${qi(engine, f.column)}::text ILIKE` : engine === 'mysql' ? `CAST(${qi(engine, f.column)} AS CHAR) LIKE` : `${qi(engine, f.column)} LIKE`} ? ESCAPE '!'`);
+      params.push(likeAnywhere(f.contains));
+    } else if (f.isNull) conds.push(`${qi(engine, f.column)} IS NULL`);
     else {
       conds.push(`${qi(engine, f.column)} = ?`);
       params.push(f.value);
     }
   }
   const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
-  const order = tab.sort ? ` ORDER BY ${qi(engine, tab.sort.column)} ${tab.sort.dir === 'desc' ? 'DESC' : 'ASC'}` : '';
+  // Unsorted, a database may give rows in any order (PostgreSQL moves an edited row to the end): pages would
+  // repeat or skip rows. In key order instead, which its index gives fast.
+  const keyOrder = d.rowid ? 'rowid' : d.pk.length ? d.pk.map((k) => qi(engine, k)).join(', ') : '';
+  const order = tab.sort ? ` ORDER BY ${qi(engine, tab.sort.column)} ${tab.sort.dir === 'desc' ? 'DESC' : 'ASC'}` : keyOrder ? ` ORDER BY ${keyOrder}` : '';
   const pick = d.rowid ? `rowid AS ${qi(engine, '__rowid')}, *` : '*';
   const sql = `SELECT ${pick} FROM ${tableRef(engine, tab.table)}${where}${order}`;
   const r = await q(e, `${sql} LIMIT ${tab.size + 1} OFFSET ${tab.page * tab.size}`, params.length ? params : null, tab.size + 1);
@@ -728,11 +807,21 @@ function keyWhere(engine, d, columns, row) {
 }
 
 /** A value as SQL text, to show (never run: running binds values). */
-function shownLiteral(v) {
+function shownLiteral(v, engine) {
   if (v === null || v === undefined) return 'NULL';
   if (typeof v === 'number' || typeof v === 'boolean') return String(v);
-  return `'${String(v).replace(/'/g, "''")}'`;
+  // MySQL reads \\ in a string as an escape (as FilePilot writes values there): doubled.
+  const s = engine === 'mysql' ? String(v).replace(/\\/g, '\\\\') : String(v);
+  return `'${s.replace(/'/g, "''")}'`;
 }
+
+/** Columns written by hand: not generated ones, nor a key the database numbers itself (Duplicate row copies it). */
+const writableColumn = (d, name) => {
+  const c = d.columns.find((x) => x.name === name);
+  return !!name && !(c && (c.generated || (c.auto && d.pk.includes(name))));
+};
+/** A value as it was, whole (not a long text cut short, nor binary data): only then can it be written back. */
+const whole = (v) => v === null || typeof v !== 'object';
 
 /** The statements the grid's changes make: [{ sql, params }]. */
 function changeStatements(engine, tab, d, changes) {
@@ -745,14 +834,14 @@ function changeStatements(engine, tab, d, changes) {
     const row = shown.rows[u.row];
     if (!row) continue;
     const k = keyWhere(engine, d, shown.columns, row);
-    const sets = Object.entries(u.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => n);
+    const sets = Object.entries(u.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => n && !d.columns.find((x) => x.name === n && x.generated));
     if (!sets.length) continue;
     const before = {};
     for (const [n] of sets) before[n] = row[shown.columns.findIndex((c) => c.name === n)];
-    out.push({ sql: `UPDATE ${ref} SET ${sets.map(([n]) => `${qi(engine, n)} = ?`).join(', ')} WHERE ${k.sql}${limit}`, params: [...sets.map(([, v]) => v), ...k.params], undo: { kind: 'update', key: keyOf(d, shown.columns, row), before, summary: `Changed ${sets.map(([n]) => n).join(', ')} of ${keyText(keyOf(d, shown.columns, row))}` } });
+    out.push({ sql: `UPDATE ${ref} SET ${sets.map(([n]) => `${qi(engine, n)} = ?`).join(', ')} WHERE ${k.sql}${limit}`, params: [...sets.map(([, v]) => v), ...k.params], undo: !Object.values(before).every(whole) ? null : { kind: 'update', key: keyOf(d, shown.columns, row), before, summary: `Changed ${sets.map(([n]) => n).join(', ')} of ${keyText(keyOf(d, shown.columns, row))}` } });
   }
   for (const ins of changes.inserts || []) {
-    const sets = Object.entries(ins.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => n);
+    const sets = Object.entries(ins.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => writableColumn(d, n));
     const given = Object.fromEntries(sets);
     const key = d.pk.length && d.pk.every((k) => given[k] !== undefined && given[k] !== null) ? Object.fromEntries(d.pk.map((k) => [k, given[k]])) : null;
     const undo = { kind: 'insert', key, auto: !key && d.pk.length === 1 ? d.pk[0] : null, summary: 'Added a row' };
@@ -765,10 +854,10 @@ function changeStatements(engine, tab, d, changes) {
     const row = shown.rows[r];
     if (!row) continue;
     const k = keyWhere(engine, d, shown.columns, row);
-    const whole = {};
-    shown.columns.forEach((c, i) => c.name !== '__rowid' && (whole[c.name] = row[i]));
-    const binary = Object.values(whole).some((v) => v !== null && typeof v === 'object');
-    out.push({ sql: `DELETE FROM ${ref} WHERE ${k.sql}${limit}`, params: k.params, undo: binary ? null : { kind: 'delete', row: whole, summary: `Deleted ${keyText(keyOf(d, shown.columns, row))}` } });
+    const all = {};
+    // Put back as it was: its own columns, not generated ones (the database makes those again).
+    shown.columns.forEach((c, i) => c.name !== '__rowid' && !d.columns.find((x) => x.name === c.name && x.generated) && (all[c.name] = row[i]));
+    out.push({ sql: `DELETE FROM ${ref} WHERE ${k.sql}${limit}`, params: k.params, undo: !Object.values(all).every(whole) ? null : { kind: 'delete', row: all, summary: `Deleted ${keyText(keyOf(d, shown.columns, row))}` } });
   }
   return out;
 }
@@ -810,8 +899,8 @@ function rememberChanges(ws, tab, stmts, results) {
   ws.changes = [...add.reverse(), ...(ws.changes || [])].slice(0, CHANGES);
 }
 
-function previewOf(stmts) {
-  return stmts.map((s) => { let i = 0; return s.sql.replace(/\?/g, () => shownLiteral(s.params[i++])) + ';'; }).join('\n');
+function previewOf(stmts, engine) {
+  return stmts.map((s) => { let i = 0; return s.sql.replace(/\?/g, () => shownLiteral(s.params[i++], engine)) + ';'; }).join('\n');
 }
 
 /** Run the statements together: all of them, or none. */
@@ -1113,11 +1202,15 @@ async function renderBrowser(ctx) {
     tree += `<button class="dbx-db${ws.current === n.key ? ' cur' : ''}${n.error ? ' err' : ''}" data-action="node:${esc(n.key)}" aria-expanded="${open}">
       <span class="dbx-chev">${n.error ? '' : open ? '▾' : '▸'}</span><span class="dbx-dot"></span><span class="dbx-name">${esc(n.label)}</span>${n.entry.readOnly ? `<span class="dbx-lock" title="Read only">${icon('Lock')}</span>` : ''}<span class="dbx-count">${open && !n.error ? `${tbls.length}` : ''}</span></button>`;
     if (n.error) tree += `<div class="dbx-err">${esc(n.error)} ${btn(`retry:${n.entry.id}`, 'Try again', 'class="dbx-ghost"')}</div>`;
-    for (let i = 0; i < tbls.length; i++) {
+    // Very many tables (a WordPress multisite, Magento): the first ones drawn on each click, the rest when asked
+    // (Find a table and Ctrl+P still reach every one).
+    const shown = ws.allTables && ws.allTables[n.key] ? tbls.length : Math.min(tbls.length, TREE_MAX);
+    for (let i = 0; i < shown; i++) {
       const t = tbls[i];
       const on = ws.active === `${n.key}#${t.name}`;
       tree += `<button class="dbx-t${on ? ' on' : ''}" data-action="open:${esc(n.key)}#${i}" data-filter-item="tables" data-filter-text="${esc(`${n.label} ${t.name}`)}" title="${esc(`${n.label}.${t.name}`)}"><span class="dbx-ti" aria-hidden="true">${t.type === 'view' ? '◫' : '▦'}</span><span>${esc(prefix ? t.name.slice(prefix.length) : t.name)}</span><span class="dbx-num">${shortCount(t.rows)}</span></button>`;
     }
+    if (shown < tbls.length) tree += btn(`all-tables:${n.key}`, `Show all ${tbls.length.toLocaleString('en')} tables`, 'class="dbx-ghost" style="margin-left:22px"');
   }
   const pins = (ws.pinned || [])
     .map((p) => {
@@ -1152,7 +1245,7 @@ async function renderBrowser(ctx) {
       const other = n && ws.nodes.filter((x) => !x.error).length > 1 ? `${n.label} › ` : '';
       const label = t.kind === 'table' ? `${other}${t.table.name}` : t.label;
       const ic = t.kind === 'table' ? (t.table.type === 'view' ? '◫' : '▦') : t.kind === 'query' ? '⌘' : TAB_MARKS[t.kind] || '⚙';
-      return `<div class="dbx-tab${ws.active === t.id ? ' on' : ''}"><button role="tab" aria-selected="${ws.active === t.id}" data-action="tab:${esc(t.id)}" title="${esc(label)}"><span aria-hidden="true" style="color:var(--fp-muted)">${ic}</span> <span>${esc(label)}</span></button><button class="dbx-x" data-action="close:${esc(t.id)}" aria-label="Close ${esc(label)}">×</button></div>`;
+      return `<div class="dbx-tab${ws.active === t.id ? ' on' : ''}"><button role="tab" aria-selected="${ws.active === t.id}" data-action="tab:${esc(t.id)}" title="${esc(label)}"><span aria-hidden="true" style="color:var(--fp-muted)">${ic}</span> <span>${esc(label)}</span></button><button class="dbx-x" data-action="close:${esc(t.id)}" aria-label="Close ${esc(label)}"${t.txOpen ? ' data-confirm="Its transaction is still open. Close the tab and roll it back (nothing it changed is kept)?" data-confirm-label="Roll back and close"' : ''}>×</button></div>`;
     })
     .join('');
   const tab = ws.tabs.find((t) => t.id === ws.active) || null;
@@ -1245,7 +1338,7 @@ async function drawTableTab(ws, tab, production, gridId = 'rows') {
     tab.choices = await choicesAll(ws, n, list, tab.rels).catch(() => ({}));
   }
   const pinned = (ws.pinned || []).includes(`${tab.node}#${tab.table.name}`);
-  const chips = tab.filters.map((f, i) => `<span class="dbx-chip">${esc(f.raw ? f.raw : `${f.column} ${f.isNull ? 'is NULL' : `= ${f.value}`}`)}${btn(`unfilter:${i}`, '×', `aria-label="Remove filter"`)}</span>`).join('');
+  const chips = tab.filters.map((f, i) => `<span class="dbx-chip">${esc(f.raw ? f.raw : `${f.column} ${f.isNull ? 'is NULL' : f.contains !== undefined ? `contains ${f.contains}` : `= ${f.value}`}`)}${btn(`unfilter:${i}`, '×', `aria-label="Remove filter"`)}</span>`).join('');
   if (gridId === 'beside') {
     const rows = await rowsKept(ws, e, tab, d);
     const hid = rows.columns.map((c) => c.name === '__rowid');
@@ -1297,7 +1390,7 @@ async function rowsKept(ws, e, tab, d) {
 }
 
 /** Actions that only change what is shown: they leave kept rows, descriptions and choices as they are. */
-const VIEW_ONLY = new Set(['node', 'open', 'tab', 'close', 'new-query', 'view', 'filter-open', 'filter-add', 'unfilter', 'search', 'size', 'page', 'grid-size', 'grid-page', 'grid-sort', 'grid-filter', 'grid-preview', 'grid-ref', 'quick', 'qopen', 'quick-open', 'pin', 'beside', 'beside-close', 'history', 'format', 'snip', 'snip-save', 'snip-del', 'result', 'qnode', 'col-add', 'col-edit', 'col-cancel', 'tx', 'staging-pick', 'routine-show', 'routine-sql', 'trigger-sql', 'csv-open', 'csv-pick', 'scan', 'found', 'export', 'export-result', 'create-to-sql', 'stop', 'backup-now', 'auto-backup', 'activity', 'grants', 'explain', 'reload-tab', 'retry', 'refresh-all', 'add-cancel']);
+const VIEW_ONLY = new Set(['node', 'open', 'all-tables', 'tab', 'close', 'new-query', 'view', 'filter-open', 'filter-add', 'unfilter', 'search', 'size', 'page', 'grid-size', 'grid-page', 'grid-sort', 'grid-filter', 'grid-preview', 'grid-ref', 'quick', 'qopen', 'quick-open', 'pin', 'beside', 'beside-close', 'history', 'format', 'snip', 'snip-save', 'snip-del', 'result', 'qnode', 'col-add', 'col-edit', 'col-cancel', 'tx', 'staging-pick', 'routine-show', 'routine-sql', 'trigger-sql', 'csv-open', 'csv-pick', 'scan', 'found', 'export', 'export-result', 'create-to-sql', 'stop', 'backup-now', 'auto-backup', 'activity', 'grants', 'explain', 'reload-tab', 'retry', 'refresh-all', 'add-cancel']);
 
 /** Actions that change rows only, not tables or columns: kept descriptions stay. */
 const ROWS_ONLY = new Set(['grid-save', 'undo', 'csv-run', 'replace-run', 'wp', 'kill', 'adduser', 'dropuser', 'grants']);
@@ -1330,7 +1423,7 @@ function gridSpec(e, tab, d, rows, gridCols, hidden, editable, isTable, producti
         mono: /date|time|json|char\(36\)|uuid/i.test(type || ''),
         options: enumOptions(type) || (tab.choices && tab.choices[c.name]) || undefined,
         ref: rel ? rel.table : undefined,
-        readOnly: !!dc.auto && d.pk.includes(c.name),
+        readOnly: (!!dc.auto && d.pk.includes(c.name)) || !!dc.generated,
       };
     }),
     rows: rows.rows.map((r) => r.filter((_, i) => !hidden[i])),
@@ -1417,7 +1510,7 @@ async function drawStructure(ws, tab, n, d, production, isTable) {
   const none = '<span class="dbx-none">—</span>';
   const def = (v) => (v === null || v === undefined || v === '' ? none : /^null$/i.test(String(v)) ? '<span class="dbx-none">NULL</span>' : `<code class="dbx-def-v" title="${esc(v)}">${esc(v)}</code>`);
   const indexed = new Map();
-  for (const i of d.indexes) for (const c of indexColumns(i)) if (!(i.name === 'PRIMARY' || /_pkey$/.test(i.name))) indexed.set(c, indexed.get(c) || (i.unique ? 'unique' : 'indexed'));
+  for (const i of d.indexes) for (const c0 of indexColumns(i)) if (!(i.name === 'PRIMARY' || /_pkey$/.test(i.name))) { const c = c0.replace(/\(\d+\)$/, ''); indexed.set(c, indexed.get(c) || (i.unique ? 'unique' : 'indexed')); }
   const f = tab.colForm;
   const types = `<datalist id="dbx-types">${(COMMON_TYPES[engine] || []).map((t) => `<option value="${esc(t)}">`).join('')}</datalist>`;
   const editRow = (i) => `<tr class="dbx-editrow"><td class="dbx-n">${i === null ? '+' : i + 1}</td>
@@ -1537,19 +1630,19 @@ function drawReplaceTab(ws, tab, production) {
   const rep = tab.report;
   const report = rep
     ? `<div class="fp-card"><div class="fp-card-title">${rep.dry ? 'Found' : 'Replaced'}: ${plural(rep.total, 'value')} in ${plural(rep.tables.filter((t) => t.count).length, 'table')}</div>
-      <div class="fp-table-box"><table><tbody>${rep.tables.filter((t) => t.count || t.skipped).map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${t.count ? t.count.toLocaleString('en') : ''}</td><td class="fp-muted">${esc(t.skipped || '')}</td></tr>`).join('')}</tbody></table></div></div>`
+      <div class="fp-table-box"><table><tbody>${rep.tables.filter((t) => t.count || t.skipped).map((t) => `<tr><td>${esc(t.name)}</td><td class="num">${t.count ? t.count.toLocaleString('en') : ''}</td><td class="fp-muted">${esc(t.skipped || '')}</td></tr>`).join('')}</tbody></table></div>
+      ${rep.left ? `<span class="fp-hint">${plural(rep.left, 'value')} ${rep.dry ? 'would be' : 'were'} left as they are: saved by PHP in a form FilePilot cannot read safely (or already damaged), so a replace would break them.</span>` : ''}</div>`
     : '';
   return `<div class="dbx-scroll" style="max-width:760px">
     <h2 style="margin:0">Find and replace in ${esc(n ? n.label : '')}</h2>
-    <p class="fp-hint" style="margin:0">Replaces text in every text column, e.g. an old web address after moving a site. WordPress’s saved settings (widgets, theme options) keep working. Back up first.</p>
+    <p class="fp-hint" style="margin:0">Replaces text in every text column, e.g. an old web address after moving a site. WordPress’s saved settings (widgets, theme options) keep working.</p>
     <div class="fp-field"><label for="find">Find</label><input id="find" name="find" value="${esc(tab.find || '')}" placeholder="http://old-site.test"></div>
     <div class="fp-field"><label for="repl">Replace with</label><input id="repl" name="repl" value="${esc(tab.repl || '')}" placeholder="https://www.new-site.com"></div>
     ${prefix ? `<label class="fp-check"><input type="checkbox" name="onlyPrefix" ${tab.onlyPrefix !== false ? 'checked' : ''}> Only tables starting with ${esc(prefix)}</label>` : ''}
-    <div class="fp-row">${btn('replace-dry', `${icon('Search')} Count first`)}${btn('replace-run', 'Replace', `class="primary danger" data-confirm="Replace every match in ${esc(n ? n.label : 'the database')}? Back up first: this cannot be undone.${production ? ' This is a production server.' : ''}" data-confirm-label="Replace"`)}</div>
+    <div class="fp-row">${btn('replace-dry', `${icon('Search')} Count first`)}${btn('replace-run', 'Replace', `class="primary danger" data-confirm="Replace every match in ${esc(n ? n.label : 'the database')}?${ws.autoBackup !== false ? ' FilePilot backs it up first: Backups FilePilot made can put it back.' : ' This cannot be undone.'}${production ? ' This is a production server.' : ''}" data-confirm-label="Replace"`)}</div>
     ${report}</div>`;
 }
 
-/** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
 // ── The whole database at a glance: its links, its routines ───────────────
 
 /** Every link between the tables of a database: declared foreign keys, and WordPress's. [{ table, column, to, toColumn, inferred }] */
@@ -1711,7 +1804,11 @@ async function routinesOf(n, list) {
     for (const r of rowsOf(await q(e, 'SELECT EVENT_NAME, STATUS, INTERVAL_VALUE, INTERVAL_FIELD, EXECUTE_AT FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ? ORDER BY EVENT_NAME', [n.where], 1000).catch(() => []))) out.push({ kind: 'event', name: String(r[0]), about: `${String(r[1]).toLowerCase()} · ${r[2] ? `every ${r[2]} ${String(r[3]).toLowerCase()}` : `at ${r[4]}`}` });
     for (const r of rowsOf(await q(e, 'SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ? ORDER BY TRIGGER_NAME', [n.where], 1000).catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `${r[2]} ${r[3]} on ${r[1]}`, sql: String(r[4] || '') });
   } else if (engine === 'postgres') {
-    for (const r of rowsOf(await q(e, "SELECT CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = ? AND p.prokind IN ('f', 'p') ORDER BY 1, 2", [n.where || 'public'], 1000).catch(() => []))) out.push({ kind: String(r[0]), name: String(r[1]), about: `(${r[2] || ''})`, sql: String(r[3] || '') });
+    // prokind is PostgreSQL 11+ (procedures came then); before, aggregates and window functions are told by proisagg / proiswindow.
+    const sv = serverOf(e);
+    const kind = sv.atLeast(11) ? "CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END" : "'function'";
+    const only = sv.atLeast(11) ? "p.prokind IN ('f', 'p')" : 'NOT p.proisagg AND NOT p.proiswindow';
+    for (const r of rowsOf(await q(e, `SELECT ${kind}, p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace WHERE ns.nspname = ? AND ${only} ORDER BY 1, 2`, [n.where || 'public'], 1000).catch(() => []))) out.push({ kind: String(r[0]), name: String(r[1]), about: `(${r[2] || ''})`, sql: String(r[3] || '') });
     for (const r of rowsOf(await q(e, "SELECT t.tgname, c.relname, pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace WHERE ns.nspname = ? AND NOT t.tgisinternal ORDER BY 1", [n.where || 'public'], 1000).catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `on ${r[1]}`, sql: String(r[2] || '') });
   } else {
     for (const r of rowsOf(await q(e, "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").catch(() => []))) out.push({ kind: 'trigger', name: String(r[0]), about: `on ${r[1]}`, sql: String(r[2] || '') });
@@ -1836,14 +1933,31 @@ async function copySite(src, dst, opts, copy) {
   await set('home', toHome);
   await set('siteurl', toSite);
   if (opts.hideFromSearch !== false) await set('blog_public', '0');
-  return { tables: only.length, statements: copied.statements || 0, failed: copied.failed || 0, replaced, from: from.home, to: toHome, prefix: from.prefix };
+  // A multisite keeps its sites' domain and path apart (wp_blogs, wp_site): put right too.
+  const multisite = list.some((t) => t.name === `${from.prefix}blogs`);
+  if (multisite) {
+    const a = new URL(from.home);
+    const b = new URL(toHome);
+    const pathOf = (u) => (u.pathname.endsWith('/') ? u.pathname : `${u.pathname}/`);
+    const [fromPath, toPath] = [pathOf(a), pathOf(b)];
+    for (const t of ['blogs', 'site']) {
+      const tr = tableRef(engine, { db: dst.where, schema: dst.where, name: `${from.prefix}${t}` });
+      await q(dst.entry, `UPDATE ${tr} SET domain = ? WHERE domain = ?`, [b.host, a.host]).catch(() => {});
+      const joined = engine === 'sqlite' ? '? || substr(path, ?)' : 'CONCAT(?, SUBSTRING(path, ?))';
+      if (fromPath !== toPath) await q(dst.entry, `UPDATE ${tr} SET path = ${joined} WHERE path LIKE ?`, [toPath, fromPath.length + 1, `${fromPath}%`]).catch(() => {});
+    }
+    // Each site's own home and siteurl (wp_2_options …) were put right by the address replace above.
+  }
+  return { tables: only.length, statements: copied.statements || 0, failed: copied.failed || 0, replaced, from: from.home, to: toHome, prefix: from.prefix, multisite };
 }
 
+/** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
 async function findReplace(e, where, list, opts, dry) {
   const engine = engineOf(e);
   const find = opts.find;
   if (!find) throw new Error('Write what to find');
-  const report = { dry, total: 0, tables: [] };
+  // left: values holding the text, serialized in a way that cannot be read, so left as they are (rather than broken).
+  const report = { dry, total: 0, tables: [], left: 0 };
   for (const t of list.filter((x) => x.type === 'table' && (!opts.prefix || x.name.startsWith(opts.prefix)))) {
     const d = await describe(e, t);
     const cols = d.columns.filter((c) => isTextType(c.type)).map((c) => c.name);
@@ -1871,12 +1985,12 @@ async function findReplace(e, where, list, opts, dry) {
         cols.forEach((c, i) => {
           const old = row[i + 1];
           if (typeof old !== 'string' || !old.includes(find)) return;
-          count += old.split(find).length - 1;
           const now = replaceIn(old, find, opts.repl);
           if (now !== old) {
+            count += old.split(find).length - 1;
             sets.push(`${qi(engine, c)} = ?`);
             vals.push(now);
-          }
+          } else if (opts.repl !== find) report.left += 1;
         });
         if (!dry && sets.length) await q(e, `UPDATE ${tableRef(engine, t)} SET ${sets.join(', ')} WHERE ${qi(engine, key)} = ?`, [...vals, row[0]]);
       }
@@ -1915,6 +2029,12 @@ FilePilotAPI.registerPanel('browser', {
     const arg = i < 0 ? '' : action.slice(i + 1);
     const curNode = () => nodeOf(ws, (tab && tab.node) || ws.current) || (ws.nodes || []).find((n) => !n.error) || null;
     try {
+      // An SQL tab's open transaction holds the connection every tab of its database shares: another change
+      // now would join it (or, in MySQL, commit it). Refused until it is committed or rolled back.
+      const here = curNode();
+      const txTab = here && ws.tabs.find((t) => t.kind === 'query' && t.txOpen && t !== tab && (nodeOf(ws, t.node) || {}).entry === here.entry);
+      if (txTab && !VIEW_ONLY.has(verb) && !/^(run|run-sel|run-anyway|commit|rollback)$/.test(verb) && !(verb === 'tool' && arg !== 'import')) throw new Error(`${txTab.label} has a transaction open on this database: Commit or Roll back there first`);
+      if (txTab && /^(run|run-sel|run-anyway)$/.test(verb) && changesData(String(values.sql || ''))) throw new Error(`${txTab.label} has a transaction open on this database: Commit or Roll back there first, or run this there`);
       switch (verb) {
         case 'node': {
           const n = nodeOf(ws, arg);
@@ -1934,11 +2054,20 @@ FilePilotAPI.registerPanel('browser', {
           if (t) openTableTab(ws, n, t);
           break;
         }
+        case 'all-tables':
+          ws.allTables = { ...(ws.allTables || {}), [arg]: true };
+          break;
         case 'tab':
           ws.active = arg;
           if (ws.tabs.find((t) => t.id === arg)) ws.current = ws.tabs.find((t) => t.id === arg).node || ws.current;
           break;
         case 'close': {
+          const closing = ws.tabs.find((t) => t.id === arg);
+          if (closing && closing.kind === 'query' && closing.txOpen) {
+            const cn = nodeOf(ws, closing.node);
+            if (cn) await q(cn.entry, 'ROLLBACK').catch(() => {});
+            say('info', `${closing.label} was closed and its transaction rolled back: nothing it changed was kept.`);
+          }
           const at = ws.tabs.findIndex((t) => t.id === arg);
           ws.tabs = ws.tabs.filter((t) => t.id !== arg);
           if (ws.active === arg) ws.active = (ws.tabs[Math.min(at, ws.tabs.length - 1)] || {}).id || null;
@@ -2010,10 +2139,8 @@ FilePilotAPI.registerPanel('browser', {
             if (!v.trim()) throw new Error('Write the condition, e.g. id > 100');
             tab.filters.push({ raw: v.trim() });
           } else if (op === 'null') tab.filters.push({ column: String(values.fcol), isNull: true });
-          else if (op === 'contains') {
-            const engine = engineOf(curNode().entry);
-            tab.filters.push({ raw: `${engine === 'postgres' ? `${qi(engine, String(values.fcol))}::text ILIKE` : `${qi(engine, String(values.fcol))} LIKE`} ${shownLiteral(likeAnywhere(v))} ESCAPE '!'` });
-          } else tab.filters.push({ column: String(values.fcol), value: v });
+          else if (op === 'contains') tab.filters.push({ column: String(values.fcol), contains: v });
+          else tab.filters.push({ column: String(values.fcol), value: v });
           tab.filterOpen = false;
           tab.page = 0;
           tab.loads += 1;
@@ -2078,7 +2205,7 @@ FilePilotAPI.registerPanel('browser', {
           const d = tab.desc || (tab.desc = await describe(e, tab.table));
           const stmts = changeStatements(engineOf(e), tab, d, JSON.parse(String(values.changes || '{}')));
           if (verb === 'grid-preview') {
-            tab.preview = previewOf(stmts) || '(nothing to change)';
+            tab.preview = previewOf(stmts, engineOf(e)) || '(nothing to change)';
             return true;
           }
           if (!stmts.length) break;
@@ -2158,10 +2285,13 @@ FilePilotAPI.registerPanel('browser', {
             }
           } catch (err) {
             tab.results = [];
+            // The transaction this run began failed with it: rolled back, or PostgreSQL would refuse
+            // everything after on this connection (every tab of this database shares it).
+            if (opening) await q(n.entry, 'ROLLBACK').catch(() => {});
             const stopped = /^Stopped/.test(String((err && err.message) || err));
             tab.messages = stopped
               ? [{ text: `Stopped after ${((Date.now() - t0) / 1000).toFixed(1)} s: the server cancelled the query.${tab.txOpen || (tab.tx && changesData(sql)) ? ' The transaction is still open: Commit or Roll back.' : changesData(sql) ? ' Rows it changed before stopping stay changed, unless it ran in a transaction.' : ''}` }]
-              : [{ text: err.message || String(err), bad: true }];
+              : [{ text: `${err.message || String(err)}${opening ? ' Nothing was kept: the transaction was rolled back.' : tab.txOpen && engine === 'postgres' ? ' PostgreSQL now refuses everything in this transaction: Roll back.' : ''}`, bad: true }];
             if (stopped) say('info', 'Stopped.');
             tab.timing = `${Date.now() - t0} ms`;
           } finally {
@@ -2195,9 +2325,16 @@ FilePilotAPI.registerPanel('browser', {
         case 'rollback': {
           if (!tab || tab.kind !== 'query') break;
           const n = nodeOf(ws, tab.node) || curNode();
-          await q(n.entry, verb === 'commit' ? 'COMMIT' : 'ROLLBACK');
-          tab.txOpen = false;
-          say('ok', verb === 'commit' ? 'Committed: the changes are saved.' : 'Rolled back: nothing was changed.');
+          try {
+            await q(n.entry, verb === 'commit' ? 'COMMIT' : 'ROLLBACK');
+            say('ok', verb === 'commit' ? 'Committed: the changes are saved.' : 'Rolled back: nothing was changed.');
+          } catch (err) {
+            // A commit that fails (a constraint checked at the end) ends the transaction with nothing kept.
+            if (verb === 'commit') await q(n.entry, 'ROLLBACK').catch(() => {});
+            throw new Error(`${verb === 'commit' ? 'The commit failed, so nothing was saved' : 'Rolling back failed'}: ${(err && err.message) || err}`);
+          } finally {
+            tab.txOpen = false;
+          }
           ws.tables = {};
           for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
           break;
@@ -2331,7 +2468,8 @@ FilePilotAPI.registerPanel('browser', {
 
 /** The values of an ENUM or SET column type: enum('a','b') → choices. */
 function enumOptions(type) {
-  const m = String(type || '').match(/^(?:enum|set)\((.*)\)$/i);
+  // ENUM only: a SET holds several of its values ('a,b'), which a list of one cannot give.
+  const m = String(type || '').match(/^enum\((.*)\)$/i);
   if (!m) return null;
   const out = [];
   const re = /'((?:[^']|'')*)'/g;
@@ -2505,7 +2643,7 @@ function columnDef(engine, f) {
   let d = `${qi(engine, f.name)} ${type}`;
   if (f.auto && engine === 'mysql') d += ' NOT NULL AUTO_INCREMENT';
   else if (!f.nullable) d += ' NOT NULL';
-  if (f.def !== undefined && f.def !== null && String(f.def) !== '' && !f.auto) d += ` DEFAULT ${defaultLiteral(f.def)}`;
+  if (f.def !== undefined && f.def !== null && String(f.def) !== '' && !f.auto) d += ` DEFAULT ${defaultLiteral(f.def, engine)}`;
   return d;
 }
 
@@ -2514,19 +2652,49 @@ function checkType(type) {
 }
 
 /** A default as SQL: numbers, NULL, TRUE, the time functions and a quoted literal (as MariaDB shows them) as they are; other text quoted. */
-function defaultLiteral(def) {
+function defaultLiteral(def, engine) {
   const s = String(def);
   if (/^(-?\d+(\.\d+)?|NULL|TRUE|FALSE|CURRENT_TIMESTAMP(\(\d?\))?|NOW\(\)|CURRENT_DATE)$/i.test(s) || /^'(?:[^']|'')*'$/.test(s)) return s;
-  return shownLiteral(s);
+  return shownLiteral(s, engine);
+}
+
+/** A column's line in a MySQL CREATE TABLE (SHOW CREATE TABLE), to keep what the form does not show. */
+function columnLine(create, name) {
+  const q = '`' + String(name).replace(/`/g, '``') + '`';
+  const line = String(create || '').split('\n').find((l) => l.trim().startsWith(q + ' '));
+  return line ? line.trim().replace(/,$/, '') : '';
+}
+
+/**
+ * From a column's line, what a change must keep: its character set and collation
+ * (part of a text type, so written with it), and ON UPDATE and its comment (written after).
+ */
+function keptAttributes(line, type) {
+  let typeTail = '';
+  if (isTextType(type)) {
+    const cs = line.match(/\bCHARACTER SET (\w+)/i);
+    const co = line.match(/\bCOLLATE (\w+)/i);
+    if (cs && !/\bCHARACTER SET\b/i.test(type)) typeTail += ` CHARACTER SET ${cs[1]}`;
+    if (co && !/\bCOLLATE\b/i.test(type)) typeTail += ` COLLATE ${co[1]}`;
+  }
+  let end = '';
+  const on = line.match(/\bON UPDATE (CURRENT_TIMESTAMP(?:\(\d*\))?)/i);
+  if (on && /time|date/i.test(type)) end += ` ON UPDATE ${on[1]}`;
+  const cm = line.match(/\bCOMMENT ('(?:[^'\\]|''|\\.)*')/i);
+  if (cm) end += ` COMMENT ${cm[1]}`;
+  return { typeTail, end };
 }
 
 /** The statements that add a column (old: null) or change one, as each engine can. */
-function alterColumnSql(engine, ref, old, f) {
+function alterColumnSql(engine, ref, old, f, oldLine = '') {
   if (!f.name) throw new Error('Give the column a name');
   if (!f.type) throw new Error('Give the column a type');
   if (!old) return [`ALTER TABLE ${ref} ADD COLUMN ${columnDef(engine, f)}`];
   const same = (a, b) => String(a ?? '') === String(b ?? '');
-  if (engine === 'mysql') return [`ALTER TABLE ${ref} CHANGE COLUMN ${qi(engine, old.name)} ${columnDef(engine, { ...f, auto: old.auto })}`];
+  if (engine === 'mysql') {
+    const kept = keptAttributes(oldLine, f.type);
+    return [`ALTER TABLE ${ref} CHANGE COLUMN ${qi(engine, old.name)} ${columnDef(engine, { ...f, type: f.type + kept.typeTail, auto: old.auto })}${kept.end}`];
+  }
   if (engine === 'sqlite') {
     if (!same(f.type, old.type) || !!f.nullable !== !!old.nullable || !same(f.def, old.def)) throw new Error('SQLite can only rename a column here: change its type with SQL (a new table, then copy the rows)');
     return f.name === old.name ? [] : [`ALTER TABLE ${ref} RENAME COLUMN ${qi(engine, old.name)} TO ${qi(engine, f.name)}`];
@@ -2538,13 +2706,13 @@ function alterColumnSql(engine, ref, old, f) {
     out.push(`ALTER TABLE ${ref} ALTER COLUMN ${col} TYPE ${f.type} USING ${col}::${f.type}`);
   }
   if (!!f.nullable !== !!old.nullable) out.push(`ALTER TABLE ${ref} ALTER COLUMN ${col} ${f.nullable ? 'DROP' : 'SET'} NOT NULL`);
-  if (!same(f.def, old.def)) out.push(String(f.def ?? '') === '' ? `ALTER TABLE ${ref} ALTER COLUMN ${col} DROP DEFAULT` : `ALTER TABLE ${ref} ALTER COLUMN ${col} SET DEFAULT ${defaultLiteral(f.def)}`);
+  if (!same(f.def, old.def)) out.push(String(f.def ?? '') === '' ? `ALTER TABLE ${ref} ALTER COLUMN ${col} DROP DEFAULT` : `ALTER TABLE ${ref} ALTER COLUMN ${col} SET DEFAULT ${defaultLiteral(f.def, engine)}`);
   if (f.name !== old.name) out.push(`ALTER TABLE ${ref} RENAME COLUMN ${col} TO ${qi(engine, f.name)}`);
   return out;
 }
 
 /** CREATE TABLE from the New table form; with autoId the first column is the key, numbered by itself. */
-function createTableSql(engine, ref, cols, autoId) {
+function createTableSql(engine, ref, cols, autoId, identity = true) {
   const named = cols.filter((c) => c.name);
   if (!named.length) throw new Error('Give the table at least one column');
   const seen = new Set();
@@ -2559,6 +2727,8 @@ function createTableSql(engine, ref, cols, autoId) {
   const defs = named.map((c, i) => {
     if (i > 0 || !autoId) return columnDef(engine, c);
     if (engine === 'sqlite') return `${qi(engine, c.name)} INTEGER PRIMARY KEY`;
+    // Identity columns are PostgreSQL 10+; before, a serial.
+    if (engine === 'postgres' && !identity) return `${qi(engine, c.name)} ${/^(small|big)/i.test(c.type) ? (/^small/i.test(c.type) ? 'smallserial' : 'bigserial') : /serial/i.test(c.type) ? c.type : 'serial'} PRIMARY KEY`;
     if (engine === 'postgres') return `${qi(engine, c.name)} ${/serial/i.test(c.type) ? c.type.replace(/serial/i, 'int').replace(/^int$/i, 'integer') : c.type} GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`;
     return `${columnDef(engine, { ...c, auto: true })} PRIMARY KEY`;
   });
@@ -2587,6 +2757,24 @@ function csvInserts(engine, ref, rows, map, nullable, skipKnown) {
   }));
 }
 
+/**
+ * Row inserts of the same table and columns as one INSERT of many rows (n at most each): the server
+ * parses one statement, not one a row. The rows it says changed are those added, as before.
+ */
+function groupInserts(stmts, n = 100) {
+  const out = [];
+  for (let i = 0; i < stmts.length; i += n) {
+    const part = stmts.slice(i, i + n);
+    const m = part[0].sql.match(/^([\s\S]*? VALUES )(\([^)]*\))([\s\S]*)$/);
+    if (!m || part.some((s) => s.sql !== part[0].sql)) {
+      out.push(...part);
+      continue;
+    }
+    out.push({ sql: `${m[1]}${part.map(() => m[2]).join(', ')}${m[3]}`, params: part.flatMap((s) => s.params), rows: part.length });
+  }
+  return out;
+}
+
 /** Tables, their columns and exact row counts (up to 200 000 rows), to compare two databases. */
 async function schemaOf(n) {
   const e = n.entry;
@@ -2599,10 +2787,16 @@ async function schemaOf(n) {
   else if (engine === 'postgres') cols = rowsOf(await q(e, 'SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = ?', [n.where || 'public'], 50000));
   else for (const t of list) for (const c of (await describe(e, t)).columns) cols.push([t.name, c.name, c.type]);
   for (const [t, c, type] of cols) if (out[String(t)]) out[String(t)].cols[String(c)] = String(type);
-  for (const t of list.slice(0, 300)) {
-    if (t.rows !== null && t.rows > 200000) continue;
-    out[t.name].rows = Number(first(await q(e, `SELECT COUNT(*) FROM ${tableRef(engine, t)}`).catch(() => [])) ?? NaN);
-    if (Number.isNaN(out[t.name].rows)) out[t.name].rows = null;
+  // Exact counts (tables up to 200 000 rows), 50 to a round trip; one by one where the server refuses that.
+  const counted = list.slice(0, 300).filter((t) => t.rows === null || t.rows <= 200000);
+  for (let i = 0; i < counted.length; i += 50) {
+    const part = counted.slice(i, i + 50);
+    const stmts = part.map((t) => `SELECT COUNT(*) FROM ${tableRef(engine, t)}`);
+    const r = (await batch(e, stmts, null, 1)) || (await Promise.all(stmts.map(async (s) => ((await q(e, s, null, 1).catch(() => []))[0] || { rows: [] }))));
+    part.forEach((t, k) => {
+      const v = r[k] && r[k].rows && r[k].rows[0] ? Number(r[k].rows[0][0]) : NaN;
+      out[t.name].rows = Number.isNaN(v) ? null : v;
+    });
   }
   return out;
 }
@@ -2640,15 +2834,7 @@ const COMMON_TYPES = {
 async function backupFirst(ws, nodeId, label, tables) {
   if (ws.autoBackup === false) return null;
   const n = nodeOf(ws, nodeId);
-  if (!n || !n.entry) return null;
-  const e = n.entry;
-  const o = await connect(e);
-  if (engineOf(e) === 'mysql' && n.where) await q(e, `USE ${qi('mysql', n.where)}`);
-  try {
-    return await FilePilotAPI.db.snapshot(o.handle, { name: snapName(n), label, tables });
-  } catch (err) {
-    throw new Error(`FilePilot could not back ${n.label} up first, so nothing was changed: ${(err && err.message) || err}`);
-  }
+  return n && n.entry ? snapshotNode(n, label, tables) : null;
 }
 
 /** column → { table, column } for the table's links: declared foreign keys, and WordPress's. */
@@ -2881,7 +3067,7 @@ async function drawStaging(ws, tab, production) {
       <label class="fp-check"><input type="checkbox" name="hide" ${tab.hide !== false ? 'checked' : ''}> Ask search engines not to index the staging site</label>
       <ol class="fp-hint" style="margin:0;padding-left:18px"><li>The staging database is backed up first (Backups FilePilot made can put it back).</li><li>This site's tables are copied into it, replacing tables with the same names.</li><li>The address is put right everywhere, also inside saved settings and page builders' data.</li></ol>
       <div class="fp-row">${btn('staging-run', `${icon('Layers')} Copy to staging`, `class="danger" ${tab.target ? '' : 'disabled'}`)}</div></div>
-    ${r ? notice({ kind: r.failed ? 'warn' : 'ok', text: `Copied ${plural(r.tables, 'table')} into ${r.into}${r.failed ? ` (${r.failed} statements failed)` : ''}; ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.hidden ? '; search engines are asked to stay away' : ''}.` }) : ''}</div>`;
+    ${r ? notice({ kind: r.failed ? 'warn' : 'ok', text: `Copied ${plural(r.tables, 'table')} into ${r.into}${r.failed ? ` (${r.failed} statements failed)` : ''}; ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.hidden ? '; search engines are asked to stay away' : ''}.${r.multisite ? ' A multisite: also set DOMAIN_CURRENT_SITE (and PATH_CURRENT_SITE) in the staging site’s wp-config.php to its own address.' : ''}` }) : ''}</div>`;
 }
 
 async function drawChanges(ws) {
@@ -2985,7 +3171,9 @@ function drawNewTable(ws, tab) {
 /** Ctrl+P: the tables of the databases in this tab, to open by typing part of a name (FilePilot filters as you type). */
 async function drawQuick(ws) {
   const items = [];
-  for (const n of (ws.nodes || []).filter((x) => !x.error).slice(0, 12)) {
+  const nodes = (ws.nodes || []).filter((x) => !x.error).slice(0, 40);
+  await nodesTables(ws, nodes);
+  for (const n of nodes) {
     (await nodeTables(ws, n)).forEach((t, i) =>
       items.push(`<button class="dbx-qi" data-action="qopen:${esc(n.key)}#${i}" data-filter-item="quick" data-filter-text="${esc(`${n.label} ${t.name}`)}"><span class="dbx-ti" aria-hidden="true">${t.type === 'view' ? '◫' : '▦'}</span><span>${esc(t.name)}</span><small>${esc(n.label)}</small></button>`),
     );
@@ -3125,9 +3313,11 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const engine = engineOf(e);
       const d = tab.desc || (tab.desc = await describe(e, tab.table));
       const old = tab.colForm.index === null ? null : d.columns[tab.colForm.index];
+      // A generated column's formula is not in this form: changing it here would drop the formula.
+      if (old && old.generated) throw new Error(`${old.name} is worked out by the database (a generated column): change it with SQL, e.g. Definition in an SQL tab`);
       // Kept as typed, should it fail.
       tab.colForm = { ...tab.colForm, name: String(values.cname || '').trim(), type: String(values.ctype || '').trim(), def: String(values.cdef ?? ''), nullable: values.cnull === true || values.cnull === 'true' };
-      const stmts = alterColumnSql(engine, tableRef(engine, tab.table), old, tab.colForm);
+      const stmts = alterColumnSql(engine, tableRef(engine, tab.table), old, tab.colForm, old ? columnLine(d.create, old.name) : '');
       if (stmts.length) {
         if (old) await backupFirst(ws, tab.node, `before changing ${old.name} of ${tab.table.name}`, [tab.table.name]);
         if (engine === 'postgres') await runTogether(e, stmts.map((sql) => ({ sql, params: [] })));
@@ -3165,7 +3355,10 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       for (const c of cols) if (!d.columns.some((x) => x.name === c)) throw new Error(`${tab.table.name} has no column named ${c}`);
       const unique = values.ixunique === true || values.ixunique === 'true';
       const name = `${unique ? 'uq' : 'idx'}_${tab.table.name}_${cols.join('_')}`.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 60);
-      await q(e, `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${qi(engine, name)} ON ${tableRef(engine, tab.table)} (${cols.map((c) => qi(engine, c)).join(', ')})`);
+      // PostgreSQL, a big table: CONCURRENTLY, so it takes writes while the index is built (slower, and a failed one is
+      // left invalid, so not for small tables). Not inside a transaction: none is open here.
+      const concurrently = engine === 'postgres' && tab.table.rows !== null && tab.table.rows > 10000;
+      await q(e, `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${concurrently ? 'CONCURRENTLY ' : ''}${qi(engine, name)} ON ${tableRef(engine, tab.table)} (${cols.map((c) => qi(engine, c)).join(', ')})`);
       say('ok', `Added the index ${name}.`);
       tab.desc = null;
       return true;
@@ -3199,7 +3392,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       if (name.length > 63) throw new Error('A table name of 63 characters at most');
       const cols = [];
       for (let i = 0; i < Math.max(6, Number(tab.cols) || 6); i++) cols.push({ name: String(values[`c${i}name`] || '').trim(), type: String(values[`c${i}type`] || '').trim(), nullable: values[`c${i}null`] === true || values[`c${i}null`] === 'true', def: String(values[`c${i}def`] ?? '') });
-      const sql = createTableSql(engine, tableRef(engine, { db: n.where, schema: n.where || 'public', name }), cols, values.autoId === true || values.autoId === 'true');
+      const sql = createTableSql(engine, tableRef(engine, { db: n.where, schema: n.where || 'public', name }), cols, values.autoId === true || values.autoId === 'true', serverOf(e).atLeast(10));
       tab.sqlPreview = `${sql};`;
       if (verb === 'newtable-preview') return true;
       writable(n);
@@ -3228,7 +3421,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       if (!r) return true;
       if (!r.rows.length) throw new Error(`${r.name} has no rows under its first line (the column names)`);
       const d = await describe(nodeOf(ws, tab.node).entry, tab.table);
-      tab.tableCols = d.columns.map((c) => c.name);
+      tab.tableCols = d.columns.filter((c) => !c.generated).map((c) => c.name);
       tab.nullable = Object.fromEntries(d.columns.map((c) => [c.name, !!c.nullable]));
       tab.csv = r;
       tab.map = matchColumns(r.columns, tab.tableCols);
@@ -3243,6 +3436,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const c = tab.csv;
       tab.map = c.columns.map((_, i) => String(values[`map:${i}`] ?? tab.map[i] ?? '') || null);
       if (typeof values.skipKnown === 'boolean') tab.skipKnown = values.skipKnown;
+      if (engine === 'postgres' && tab.skipKnown !== false && !serverOf(n.entry).atLeast(9, 5)) throw new Error('Leaving out rows already there needs PostgreSQL 9.5 or later: untick it, or import into an empty table');
       const stmts = csvInserts(engine, tableRef(engine, tab.table), c.rows, tab.map, tab.nullable || {}, tab.skipKnown !== false);
       await backupFirst(ws, tab.node, `before importing ${c.name}`, [tab.table.name]);
       const BATCH = 500;
@@ -3250,8 +3444,9 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       let done = 0;
       try {
         for (; done < stmts.length; done += BATCH) {
-          const res = await runTogether(n.entry, stmts.slice(done, done + BATCH));
-          added += res.filter((r) => r && r.rowsAffected > 0).length;
+          // 500 rows a round trip, as five INSERTs of 100.
+          const res = await runTogether(n.entry, groupInserts(stmts.slice(done, done + BATCH)));
+          added += res.reduce((a, r) => a + Math.max(0, (r && r.rowsAffected) || 0), 0);
         }
         const skipped = stmts.length - added;
         tab.result = { kind: 'ok', text: `Imported ${plural(added, 'row')} into ${tab.target}${skipped ? `; left out ${plural(skipped, 'row')} whose key was there already` : ''}.` };
@@ -3281,9 +3476,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
     case 'backup-now': {
       const n = nodeOf(ws, tab && tab.node) || curNode();
       if (!n) return true;
-      const o = await connect(n.entry);
-      if (engineOf(n.entry) === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
-      const s = await FilePilotAPI.db.snapshot(o.handle, { name: snapName(n), label: 'made by hand' });
+      const s = await snapshotNode(n, 'made by hand');
       say('ok', `Backed ${n.label} up (${size(s.size)}).`);
       return true;
     }
@@ -3390,7 +3583,14 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
         const host = String(values.uhost || 'localhost').trim();
         if (!/^[A-Za-z0-9_.%:-]+$/.test(host)) throw new Error('“From” is a host name, an address or % (anywhere)');
         if (!n.where) throw new Error('Choose a database on the left first');
-        await q(e, `CREATE USER ?@? IDENTIFIED BY ?;\nGRANT ${read ? 'SELECT, SHOW VIEW' : 'ALL PRIVILEGES'} ON ${qi('mysql', n.where)}.* TO ?@?`, [name, host, pw, name, host]);
+        await q(e, 'CREATE USER ?@? IDENTIFIED BY ?', [name, host, pw]);
+        try {
+          await q(e, `GRANT ${read ? 'SELECT, SHOW VIEW' : 'ALL PRIVILEGES'} ON ${qi('mysql', n.where)}.* TO ?@?`, [name, host]);
+        } catch (err) {
+          // No user left behind without the rights it was made for.
+          await q(e, 'DROP USER ?@?', [name, host]).catch(() => {});
+          throw new Error(`The user could not be given its rights, so it was not kept: ${(err && err.message) || err}`);
+        }
       } else {
         const s = qi('postgres', n.where || 'public');
         const u = qi('postgres', name);
@@ -3522,7 +3722,7 @@ async function wpAction(ws, tab, arg, values, say) {
       toolTab(ws, 'replace', n.key, `Find and replace · ${n.label}`);
       const rt = ws.tabs.find((t) => t.id === `replace:${n.key}`);
       Object.assign(rt, { find: old, repl: now && now !== old ? now : '', onlyPrefix: true, report: null });
-      say('info', now && now !== old ? 'Check the old and new address, press Try it first, then Replace.' : 'Write the new address under “Replace with”, press Try it first, then Replace.');
+      say('info', now && now !== old ? 'Check the old and new address, press Count first, then Replace.' : 'Write the new address under “Replace with”, press Count first, then Replace.');
       return;
     }
     case 'password': {
@@ -4028,7 +4228,7 @@ FilePilotAPI.registerStep('staging', async (params, ctx) => {
   try {
     b = await placeHandle(dst);
     const r = await copySite(src, dst, { home: String(params.address || '').trim(), hideFromSearch: params.hideFromSearch !== false }, (only) => ctx.copyDatabase(a.handle, b.handle, { tables: only, backupName: snapName(dst) }));
-    return { status: r.failed ? 'warn' : 'ok', message: `Copied ${src.label} into ${dst.label}: ${plural(r.tables, 'table')}, ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.failed ? `; ${r.failed} statements failed` : ''}`, values: { dbReplaced: String(r.replaced), dbStagingAddress: r.to } };
+    return { status: r.failed ? 'warn' : 'ok', message: `Copied ${src.label} into ${dst.label}: ${plural(r.tables, 'table')}, ${r.from} became ${r.to} in ${plural(r.replaced, 'place')}${r.failed ? `; ${r.failed} statements failed` : ''}${r.multisite ? '. A multisite: set DOMAIN_CURRENT_SITE in the staging site’s wp-config.php' : ''}`, values: { dbReplaced: String(r.replaced), dbStagingAddress: r.to } };
   } finally {
     for (const h of [a, b]) if (h && h.own) await FilePilotAPI.db.close(h.handle).catch(() => {});
   }
@@ -4083,4 +4283,4 @@ FilePilotAPI.registerStep('export', async (params, ctx) => {
 });
 
 if (typeof module !== 'undefined')
-  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, guardProduction, addressPairs, layoutDiagram, linkPath, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };
+  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, groupInserts, columnLine, keptAttributes, serverOf, guardProduction, addressPairs, layoutDiagram, linkPath, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };

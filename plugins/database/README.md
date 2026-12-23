@@ -102,6 +102,17 @@ when the workflow may change production servers. Test runs do not run them.
 
 ## Good to know
 
+- **Versions**: MySQL 5.5 to 9 (Percona, Amazon Aurora and RDS too), MariaDB 10.0 to 11, PostgreSQL 9.6
+  to 17 (Amazon RDS, Supabase, Neon too), CockroachDB, and SQLite. FilePilot reads the server's
+  version and asks each question in the form that version knows: on older servers what they lack
+  (identity and generated columns before PostgreSQL 10 and 12, procedures before 11) is simply not
+  shown. Leaving out rows already there in a CSV import needs PostgreSQL 9.5.
+- Columns the database works out itself (generated columns) and keys it numbers are never written:
+  not by editing, Duplicate row, Undo or a CSV import.
+- Rows not sorted come in key order, so pages neither repeat nor skip rows.
+- A transaction open in an SQL tab holds the database's connection: other changes wait until it is
+  committed or rolled back, and closing the tab rolls it back.
+
 - Through SSH, the server must allow port forwarding (`AllowTcpForwarding`, on by default). If it
   does not, the plugin says so; many hosts then offer remote database access instead.
 - Backups made here hold tables, rows, views and MySQL triggers. Stored procedures and PostgreSQL
