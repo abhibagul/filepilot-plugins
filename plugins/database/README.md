@@ -47,3 +47,5 @@ On a server marked **production**, saving, deleting, importing and running SQL a
 - Backups made here hold tables, rows, views and MySQL triggers. Stored procedures and PostgreSQL
   functions are not in them (the backup says so when the database has any).
 - Needs FilePilot 0.9.0 or later.
+
+Icon: “Database cogs” by Freepik (freepik.com / magnific.com), used with attribution under the Freepik free license.
