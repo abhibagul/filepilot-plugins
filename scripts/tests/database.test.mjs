@@ -273,7 +273,7 @@ test('SQL checks before running: every row, how many, the table changed; layout'
   assert.equal(H.countFor('update t x set a = 1'), null, 'an alias: not counted');
   assert.equal(H.countFor('UPDATE a JOIN b ON a.id = b.id SET a.x = 1'), null);
   assert.equal(H.countFor('SELECT 1; DELETE FROM t'), null);
-  assert.equal(H.changedTable('SELECT 1; update `shop`.`wp_posts` set a = 1'), 'wp_posts');
+  assert.equal(H.changedTable('SELECT 1; update `shop`.`wp_posts` set a = 1'), 'shop.wp_posts', 'with its database: the right one backed up');
   assert.deepEqual(plain(H.statementsOf("update t set a = ';' where b = 1; -- c\nselect 1")), ["update t set a = ';' where b = 1", 'select 1']);
   assert.equal(H.formatSql("select a, 'x where y' from t where a=1 and b=2 order by a; delete from u"), "SELECT a, 'x where y'\nFROM t\nWHERE a=1\n  AND b=2\nORDER BY a;\n\nDELETE FROM u");
 });
@@ -1345,4 +1345,173 @@ test('changesData: a locking read and SHOW CREATE change nothing; long table lis
   assert.match(html, /Show all 450 tables/);
   const all = await act(html.match(/data-action="(all-tables:[^"]+)"/)[1]);
   assert.equal((all.match(/data-filter-item="tables"/g) || []).length, 450);
+});
+
+test('SQL read as each database reads it: changes hidden by quotes, comments and $tag$ bodies are seen; transactions followed', () => {
+  // PostgreSQL: # is an operator, not a comment; backslashes are text; DO blocks run statements.
+  assert.equal(H.changesData('SELECT a # b FROM t; DROP TABLE x', 'postgres'), true);
+  assert.equal(H.changesData("SELECT 'a\\'; DELETE FROM t; SELECT 'b'", 'postgres'), true);
+  assert.equal(H.changesData("SELECT $$it's$$; DELETE FROM t; SELECT 'a'", 'postgres'), true);
+  assert.equal(H.changesData('DO $$ BEGIN DELETE FROM t; END $$', 'postgres'), true);
+  // MySQL: \' inside a string, # comments, -- only with a space.
+  assert.equal(H.changesData("SELECT 'x\\'', 'y'; DELETE FROM t; SELECT '", 'mysql'), true);
+  assert.equal(H.changesData('SELECT 5--1; DELETE FROM t', 'mysql'), true);
+  assert.equal(H.changesData('SELECT a # DELETE FROM t', 'mysql'), false);
+  assert.equal(H.changesData("SELECT * FROM log WHERE action = 'DELETE'", 'mysql'), false);
+  assert.equal(H.changesData('SELECT * INTO copy FROM t', 'postgres'), true, 'SELECT INTO makes a table');
+  // No engine: every reading.
+  assert.equal(H.changesData('SELECT 1 # x\nDELETE FROM t'), true);
+  const pg = H.splitSql("DO $$ BEGIN RAISE NOTICE 'x;y'; END $$; BEGIN; UPDATE t SET a = 1", 'postgres');
+  assert.deepEqual(plain(pg.map((x) => x.sql)), ["DO $$ BEGIN RAISE NOTICE 'x;y'; END $$", 'BEGIN', 'UPDATE t SET a = 1']);
+  assert.deepEqual(plain(H.transactionAfter(pg, 'postgres', false)), { open: true, ddlInside: false });
+  assert.deepEqual(plain(H.transactionAfter(H.splitSql('UPDATE t SET a = 1; END', 'postgres'), 'postgres', true)), { open: false, ddlInside: false });
+  assert.deepEqual(plain(H.transactionAfter(H.splitSql('UPDATE t SET a = 1; ALTER TABLE t ADD b int', 'mysql'), 'mysql', true)), { open: false, ddlInside: true }, 'MySQL commits on ALTER');
+  assert.deepEqual(plain(H.transactionAfter(H.splitSql('CREATE PROCEDURE p() BEGIN SELECT 1; END', 'mysql'), 'mysql', false)), { open: false, ddlInside: false });
+  assert.deepEqual(plain(H.transactionAfter(H.splitSql('BEGIN NOT ATOMIC SELECT 1; END', 'mysql'), 'mysql', false)), { open: false, ddlInside: false }, "MariaDB's block");
+  assert.deepEqual(plain(H.transactionAfter(H.splitSql('ROLLBACK TO SAVEPOINT a', 'postgres'), 'postgres', true)), { open: true, ddlInside: false });
+});
+
+test('MySQL: a column changed keeps a default that is an expression, and INVISIBLE', () => {
+  const old = { name: 'id', type: 'char(36)', nullable: false, def: 'uuid()', auto: false };
+  const line = '`id` char(36) NOT NULL DEFAULT (uuid()) /*!80023 INVISIBLE */ COMMENT \'k\'';
+  assert.deepEqual(plain(H.alterColumnSql('mysql', '`t`', old, { ...old, def: 'uuid()' }, line)), ["ALTER TABLE `t` CHANGE COLUMN `id` `id` char(36) NOT NULL DEFAULT (uuid()) /*!80023 INVISIBLE */ COMMENT 'k'"]);
+  // MariaDB writes expressions bare, with commas and spaces inside.
+  const md = '`a` varchar(20) DEFAULT concat(\'x\',\'y, z\') COMMENT \'c\'';
+  assert.match(H.alterColumnSql('mysql', '`t`', { name: 'a', type: 'varchar(20)', nullable: true, def: "concat('x','y, z')" }, { name: 'b', type: 'varchar(20)', nullable: true, def: "concat('x','y, z')" }, md)[0], /`b` varchar\(20\) DEFAULT concat\('x','y, z'\) COMMENT 'c'$/);
+  // A default changed by hand is the one written.
+  assert.match(H.alterColumnSql('mysql', '`t`', { name: 'n', type: 'int', nullable: true, def: '5' }, { name: 'n', type: 'int', nullable: true, def: '7' }, "`n` int DEFAULT '5'")[0], /DEFAULT 7$/);
+});
+
+test('transactions: one whose connection ended is said so, and nothing runs or commits on another; a BEGIN of its own counts; MySQL DDL refused inside', async () => {
+  let conn = 41;
+  const { log, act, openTable } = await devServer({ shop: WP }, (sql) => {
+    if (sql === 'SELECT CONNECTION_ID()') return { columns: [{ name: 'id', type: 'BIGINT' }], rows: [[conn]] };
+    if (/SLEEP/.test(sql)) {
+      conn += 1;
+      return Promise.reject(new Error('Stopped'));
+    }
+    return undefined;
+  });
+  let html = await act('new-query');
+  await act('tx');
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'a' WHERE ID = 10" });
+  assert.match(html, /In a transaction/);
+  // The connection ended (a server timeout) and FilePilot made another: said, and nothing runs on it.
+  conn = 42;
+  log.length = 0;
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'b' WHERE ID = 10" });
+  assert.match(html, /the transaction with it: the server rolled it back, so nothing in it was kept\. Nothing was run now/);
+  assert.ok(!log.some((x) => /post_title = 'b'/.test(x.sql)), 'not run outside the transaction');
+  assert.ok(!/In a transaction/.test(html));
+  // Commit after the connection ended: refused, not "saved".
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'c' WHERE ID = 10" });
+  assert.match(html, /In a transaction/);
+  conn = 43;
+  log.length = 0;
+  html = await act('commit');
+  assert.match(html, /Nothing was committed/);
+  assert.ok(!log.some((x) => x.sql === 'COMMIT'));
+  // Stop ends the connection: the transaction is said to be gone.
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'd' WHERE ID = 10" });
+  html = await act('run', { sql: 'UPDATE wp_posts SET note = SLEEP(30) WHERE ID = 10' });
+  assert.match(html, /Stopped after .*nothing in it was kept/);
+  assert.ok(!/In a transaction/.test(html));
+  // MySQL commits a transaction on ALTER: refused inside one.
+  html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'e' WHERE ID = 10" });
+  html = await act('run', { sql: 'ALTER TABLE wp_posts ADD x int' });
+  assert.match(html, /MySQL saves \(commits\) an open transaction at once/);
+  await act('rollback');
+  // A BEGIN typed in the SQL (Transaction not ticked) holds the connection too.
+  await act('tx');
+  html = await act('run', { sql: "START TRANSACTION; UPDATE wp_posts SET post_title = 'f' WHERE ID = 10" });
+  assert.match(html, /In a transaction/);
+  await openTable('wp_posts');
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ updates: [{ row: 0, values: { 2: 'y' } }] }) });
+  assert.match(html, /has a transaction open on this database: Commit or Roll back there first/);
+  // Read again, or the login changed: not while it is open.
+  html = await act('refresh-all');
+  assert.match(html, /has a transaction open: Commit or Roll back there first/);
+});
+
+test('export of a result runs only the SELECT it came from; grid changes of rows read again since are refused', async () => {
+  const { P, act, openTable } = await devServer({ shop: WP });
+  await act('new-query');
+  let html = await act('run', { sql: "UPDATE wp_posts SET post_title = 'x' WHERE ID = 10;\nSELECT ID, post_title FROM `shop`.`wp_posts`" });
+  html = await act('export-result');
+  assert.equal(P.record.db.exports.at(-1).sql, 'SELECT ID, post_title FROM `shop`.`wp_posts`', 'not the UPDATE again');
+  html = await act('run', { sql: 'CALL make_report()' });
+  html = await act('export-result');
+  assert.match(html, /Export works on the result of a SELECT|exporting runs it again/);
+  await openTable('wp_posts');
+  const version = P.record.grids.rows.version;
+  await act('grid-page', { dir: 'next' });
+  html = await act('grid-save', { grid: 'rows', changes: JSON.stringify({ version, updates: [{ row: 0, values: { 2: 'y' } }] }) });
+  assert.match(html, /The rows were read again since these changes were made, so nothing was saved/);
+});
+
+test('real SQLite: Undo leaves a row someone changed since; deletes that cascade are said and those tables backed up; long values replaced whole', async () => {
+  const S = await realSqlite();
+  S.db.exec(`PRAGMA foreign_keys = ON;
+    CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+    CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES people(id) ON DELETE CASCADE, body TEXT);
+    INSERT INTO people VALUES (1, 'Ana'), (2, 'Ben');
+    INSERT INTO posts VALUES (10, 1, 'a'), (11, 2, 'b');`);
+  // As FilePilot gives values: text over 256 KB cut, with its size.
+  const query = (sql, params) => S.query(sql, params).map((r) => ({ ...r, rows: r.rows.map((row) => row.map((v) => (typeof v === 'string' && Buffer.byteLength(v) > 262144 ? { $text: v.slice(0, 262144), size: Buffer.byteLength(v) } : v))) }));
+  const P = await loadPlugin({ dir, files: { '/data/app.sqlite': 'SQLite format 3' }, database: { query } });
+  await P.runCommand('open-sqlite', [{ path: '/data/app.sqlite' }]);
+  const place = { state: P.record.tabs.at(-1).state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  let html = await P.renderPanel('browser', place);
+  const open = (name) => act(html.match(new RegExp(`data-action="(open:[^"]+)"[^>]*data-filter-text="[^"]* ${name}"`))[1]);
+
+  await open('people');
+  const g = P.record.grids.rows;
+  const peopleTab = g.version.split(':')[0];
+  assert.match(g.confirmDelete, /Deleting rows of people also deletes the rows pointing to them in posts/);
+  await act('grid-save', { grid: 'rows', changes: JSON.stringify({ version: g.version, updates: [{ row: 0, values: { 1: 'Anna' } }] }) });
+  // Someone changes the row after: Undo leaves it.
+  S.db.exec("UPDATE people SET name = 'Ann (site)' WHERE id = 1");
+  html = await act('tool:changes');
+  html = await act('undo:0');
+  assert.match(html, /name changed since it was saved \(now Ann \(site\)\).*nothing was changed/);
+  assert.equal(S.db.prepare('SELECT name FROM people WHERE id = 1').get().name, 'Ann (site)');
+  // As saved: undone.
+  S.db.exec("UPDATE people SET name = 'Anna' WHERE id = 1");
+  html = await act('undo:0');
+  assert.match(html, /Undone/);
+  assert.equal(S.db.prepare('SELECT name FROM people WHERE id = 1').get().name, 'Ana');
+  // A delete that cascades: posts backed up with people.
+  html = await act(`tab:${peopleTab}`);
+  const g2 = P.record.grids.rows;
+  await act('grid-save', { grid: 'rows', changes: JSON.stringify({ version: g2.version, deletes: [1] }) });
+  assert.deepEqual(plain(P.record.db.snapshotTables.at(-1)), ['people', 'posts'], 'posts backed up with people');
+  assert.equal(S.db.prepare('SELECT count(*) n FROM posts').get().n, 1);
+
+  // Find and replace in a value longer than a cell: read whole, replaced, written whole.
+  const long = `${'x'.repeat(300000)} https://old.test ${'y'.repeat(10)}`;
+  S.db.prepare('UPDATE posts SET body = ? WHERE id = 10').run(long);
+  await act('tool:replace');
+  html = await act('replace-run', { find: 'https://old.test', repl: 'https://new.test' });
+  assert.equal(S.db.prepare('SELECT body FROM posts WHERE id = 10').get().body, long.replace('https://old.test', 'https://new.test'));
+});
+
+test('workflow steps: not on a database an SQL tab holds a transaction on; production only when the workflow may', async () => {
+  const log = [];
+  const P = await loadPlugin({ dir, connections: [{ id: 'p1', name: 'Live', protocol: 'sftp', production: true }], database: { query: pretendServer({ shop: WP }, log) } });
+  await P.panelAction('databases', 'add-save', { label: 'Shop', engine: 'mysql', via: 'p1', host: '', port: '', user: 'root', password: 'pw', database: 'shop', tls: 'prefer' }, { server: null });
+  await assert.rejects(P.runStep('query', { database: 'Shop', sql: "UPDATE wp_posts SET post_title = 'x'" }), /production server: this workflow may not change production servers/);
+  const r = await P.runStep('query', { database: 'Shop', sql: 'SELECT 1' });
+  assert.ok(r, 'reading is fine');
+  await P.runStep('query', { database: 'Shop', sql: "UPDATE wp_posts SET post_title = 'x'" }, { allowProduction: true });
+  // A transaction open in an SQL tab: the step waits for it.
+  const place = { state: P.record.tabs[0].state };
+  const act = async (action, values = {}) => (await P.panelAction('browser', action, values, place)).html;
+  await P.renderPanel('browser', place);
+  await act('new-query');
+  await act('tx');
+  await act('run', { sql: "UPDATE wp_posts SET post_title = 'y' WHERE ID = 10" });
+  // Production: Run says so first.
+  assert.match(await act('run-anyway'), /In a transaction/);
+  await assert.rejects(P.runStep('query', { database: 'Shop', sql: "UPDATE wp_posts SET post_title = 'z'" }, { allowProduction: true }), /has a transaction open on Shop/);
 });

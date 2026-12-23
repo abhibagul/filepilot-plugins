@@ -672,7 +672,7 @@ const FilePilotAPI = Object.freeze({
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction });
+      const { ctx, log, progress } = context(places, { testRun, mayChangeProduction: !!allowProduction, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction });
       const r = await registered.steps.get(id)(params, ctx);
       // Values for later steps: only those manifest.json declares ("outputs").
       const declared = (def?.outputs || []).map((o) => o.key);

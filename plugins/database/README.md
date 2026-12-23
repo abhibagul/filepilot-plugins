@@ -112,6 +112,10 @@ when the workflow may change production servers. Test runs do not run them.
 - Rows not sorted come in key order, so pages neither repeat nor skip rows.
 - A transaction open in an SQL tab holds the database's connection: other changes wait until it is
   committed or rolled back, and closing the tab rolls it back.
+- Backups FilePilot makes (before imports, find and replace, clean-ups, deletes, column changes) come back
+  whole: with FilePilot 0.9.1 a restore on PostgreSQL and SQLite is all or nothing, and brings back the
+  table's sequences, triggers, row level security, policies, rights and the views built on it.
+- Deleting rows that other tables point to ON DELETE CASCADE asks first and backs those tables up too.
 
 - Through SSH, the server must allow port forwarding (`AllowTcpForwarding`, on by default). If it
   does not, the plugin says so; many hosts then offer remote database access instead.

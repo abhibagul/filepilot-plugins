@@ -2,6 +2,19 @@
 
 ## 1.1.0
 
+- **Safer with your data** (a review of every part that changes a database):
+  - An SQL tab's transaction is checked to be still there before each run and before Commit: one the connection took with it (a network break, a server timeout, Stop, a result far too long) is said to be gone, nothing runs outside it, and Commit no longer says "saved" when nothing was. A BEGIN typed in the SQL counts as one too. In MySQL, CREATE, ALTER, DROP and TRUNCATE are refused inside one (MySQL would commit it at once). Reading again, Read only, a database's settings or removing it wait until it is committed or rolled back; so do workflow blocks on that database.
+  - Exporting an SQL tab's result runs only the SELECT it came from (before, the whole tab ran again, its UPDATEs too).
+  - Grid changes made on rows that were read again since are refused, not written to other rows.
+  - Deleting rows that other tables point to ON DELETE CASCADE asks first, saying which tables lose rows (FilePilot 0.9.1), and backs those tables up too.
+  - Undo leaves a row someone changed since it was saved, and says what it holds now; a row whose key was changed is found by its new key.
+  - Copy to staging, and copying a database, refuse a database saved twice (e.g. once directly and once through SSH): the live site is never "copied" into itself.
+  - Find and replace changes values longer than 256 KB too (page builders' data), read whole; leaves ENUM and SET columns alone; values in another encoding are left as they are, never rewritten; an error part way says how far it got.
+  - A MySQL column changed keeps a default that is an expression (uuid(), concat(…)), INVISIBLE and SRID.
+  - Workflow blocks change a database on a production server only when the workflow may change production servers (FilePilot 0.9.1).
+  - One table's backup on PostgreSQL is of that schema's table only.
+  - MySQL users and their rights can be added, shown and removed (the names were sent in a form MySQL refuses).
+  - Plugins turned back on in WordPress tools keep those turned on since.
 - **Structure** laid out to read: every column and index in full (the page scrolls, not boxes inside it); a column changed or added in its own row; the table at a glance, related tables both ways (what it points to and what points to it) as links that open them, actions and the danger zone beside; the definition folded away. One column on narrow tabs.
 - **Databases panel** reorganised: the server you are on first, with its databases, **Find its sites' databases** (found and opened right there) and Add one by hand; then the other saved databases by server, those reached directly and SQLite files. A database's **Settings** can be changed (the password stays unless a new one is given). Clicking a database opens its server's tab on that database.
 - **Drag to resize**: the table list, the SQL editor's height, the column beside Structure, and the two tables of Beside; FilePilot keeps the sizes. (Needs FilePilot 0.9.1; before that they keep their sizes.)

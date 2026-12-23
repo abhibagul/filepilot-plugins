@@ -151,7 +151,8 @@ const isLocalHost = (h) => !h || /^(localhost|127\.0\.0\.1|::1|0\.0\.0\.0)$/i.te
 // the format, to replace inside and write the lengths again.
 
 const enc = new TextEncoder();
-const dec = new TextDecoder();
+// Fatal: bytes that are not UTF-8 make the value unreadable (left as it is), never turned into U+FFFD and written back.
+const dec = new TextDecoder('utf-8', { fatal: true });
 
 /** A PHP serialized value read from `s`, or null when it is not one (or has objects PHP wrote itself, C:). */
 function unserialize(s) {
@@ -274,15 +275,127 @@ function size(n) {
 
 const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString('en')} ${n === 1 ? one : many}`;
 
-/** Does this SQL change anything (as far as its words say)? */
-function changesData(sql) {
-  const words = String(sql)
-    .replace(/--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`/g, "''")
-    .toUpperCase()
-    // A locking read (SELECT … FOR UPDATE), MySQL's ON UPDATE in a SHOW, and SHOW CREATE change nothing.
-    .replace(/\bFOR\s+(NO\s+KEY\s+)?(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bSHOW\s+CREATE\b/g, ' ');
-  return /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|RENAME|GRANT|REVOKE|MERGE|CALL|COPY|LOAD|VACUUM|REINDEX|ATTACH|DETACH|SET)\b/.test(words);
+/**
+ * SQL as code only: strings, quoted names and comments blanked (same length), read the way `engine` reads them.
+ * mysql: \ escapes in strings, # comments, -- with a space after; postgres: $tag$ … $tag$ bodies blanked
+ * (dollar: 'string') or read as code (dollar: 'code', a DO block's statements); sqlite and others: standard SQL.
+ */
+function sqlCode(sql, engine, dollar = 'string') {
+  const s = String(sql);
+  let out = '';
+  let i = 0;
+  const blank = (t) => t.replace(/[^\n]/g, ' ');
+  while (i < s.length) {
+    const c = s[i];
+    const n = s[i + 1];
+    // Comments.
+    if ((c === '-' && n === '-' && (engine !== 'mysql' || i + 2 >= s.length || /\s/.test(s[i + 2]))) || (c === '#' && engine === 'mysql')) {
+      const end = s.indexOf('\n', i);
+      const j = end < 0 ? s.length : end;
+      out += blank(s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      const end = s.indexOf('*/', i + 2);
+      const j = end < 0 ? s.length : end + 2;
+      out += blank(s.slice(i, j));
+      i = j;
+      continue;
+    }
+    // PostgreSQL's $tag$ … $tag$.
+    if (c === '$' && engine === 'postgres' && !(i > 0 && /[\w$]/.test(s[i - 1]))) {
+      const m = s.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
+      if (m) {
+        const end = s.indexOf(m[0], i + m[0].length);
+        const j = end < 0 ? s.length : end + m[0].length;
+        if (dollar === 'code') {
+          // The body as code; its own strings and comments as such.
+          out += ' '.repeat(m[0].length) + sqlCode(s.slice(i + m[0].length, end < 0 ? s.length : end), engine, dollar) + (end < 0 ? '' : ' '.repeat(m[0].length));
+        } else out += s[i] + blank(s.slice(i + 1, j - 1)) + s[j - 1];
+        i = j;
+        continue;
+      }
+    }
+    // Strings and quoted names: '…', "…", `…` (MySQL), each closing quote doubled inside.
+    if (c === "'" || c === '"' || (c === '`' && engine === 'mysql')) {
+      let j = i + 1;
+      for (; j < s.length; j++) {
+        if (engine === 'mysql' && c !== '`' && s[j] === '\\') {
+          j++;
+          continue;
+        }
+        if (s[j] === c) {
+          if (s[j + 1] === c) {
+            j++;
+            continue;
+          }
+          break;
+        }
+      }
+      const k = Math.min(j + 1, s.length);
+      out += c + blank(s.slice(i + 1, Math.max(i + 1, k - 1))) + (j < s.length ? c : '');
+      i = k;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/** The statements of an SQL text, split at ; outside strings, names, comments and $tag$ bodies (as `engine` reads them). */
+function splitSql(sql, engine) {
+  const s = String(sql);
+  const code = sqlCode(s, engine);
+  const out = [];
+  let from = 0;
+  for (let i = 0; i <= code.length; i++) {
+    if (i === code.length || code[i] === ';') {
+      const st = s.slice(from, i);
+      const c = code.slice(from, i);
+      if (c.trim()) out.push({ sql: st.trim(), code: c.trim() });
+      from = i + 1;
+    }
+  }
+  return out;
+}
+
+const CHANGE_WORDS = /\b(INSERT|UPDATE|DELETE|REPLACE|UPSERT|MERGE|DROP|ALTER|CREATE|TRUNCATE|RENAME|GRANT|REVOKE|CALL|DO|EXEC|EXECUTE|COPY|LOAD|IMPORT|RESTORE|VACUUM|REINDEX|CLUSTER|REFRESH|COMMENT|SECURITY|REASSIGN|ATTACH|DETACH|OPTIMIZE|REPAIR|HANDLER|LOCK|UNLOCK|FLUSH|PURGE|RESET|DISCARD|INSTALL|UNINSTALL|KILL|INTO|SET)\b/;
+
+/**
+ * Does this SQL change anything (as far as its words say)? Read as `engine` reads it; with no engine, every
+ * way (a change one reading hides is seen by another). PostgreSQL's $tag$ bodies count both as text and as code.
+ */
+function changesData(sql, engine) {
+  const readings = engine === 'mysql' ? [['mysql']] : engine === 'postgres' ? [['postgres', 'string'], ['postgres', 'code']] : engine === 'sqlite' ? [['sqlite']] : [['mysql'], ['sqlite'], ['postgres', 'string'], ['postgres', 'code']];
+  return readings.some(([en, dollar]) => {
+    const words = sqlCode(sql, en, dollar)
+      .toUpperCase()
+      // A locking read (SELECT … FOR UPDATE), MySQL's ON UPDATE in a SHOW, SHOW CREATE and INSERT's ON CONFLICT DO change nothing more.
+      .replace(/\bFOR\s+(NO\s+KEY\s+)?(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b|\bSHOW\s+CREATE\b/g, ' ');
+    return CHANGE_WORDS.test(words);
+  });
+}
+
+/**
+ * Where a transaction stands after these statements, from `open`: BEGIN / START TRANSACTION open one; COMMIT,
+ * END (PostgreSQL, SQLite) and ROLLBACK (not ROLLBACK TO) end it; in MySQL CREATE, ALTER, DROP, RENAME,
+ * TRUNCATE and LOCK TABLES end it too (committed at once). { open, ddlInside: a MySQL statement that commits it }
+ */
+function transactionAfter(stmts, engine, open) {
+  let ddlInside = false;
+  for (const st of stmts) {
+    const w = st.code.replace(/\s+/g, ' ').trim().toUpperCase();
+    // (MariaDB's BEGIN NOT ATOMIC … END is a block of statements, not a transaction.)
+    if (/^(BEGIN( WORK| TRANSACTION| DEFERRED| IMMEDIATE| EXCLUSIVE)*( ISOLATION .*| READ .*| NOT .*| DEFERRABLE.*)?|START TRANSACTION\b.*)$/.test(w) && !/^BEGIN NOT ATOMIC\b/.test(w)) open = true;
+    else if (/^(COMMIT|ROLLBACK)( WORK| TRANSACTION)?( AND (NO )?CHAIN)?( (NO )?RELEASE)?$/.test(w) || (engine !== 'mysql' && /^END( WORK| TRANSACTION)?$/.test(w))) open = false;
+    else if (engine === 'mysql' && open && /^(CREATE|ALTER|DROP|RENAME|TRUNCATE|LOCK TABLES?|UNLOCK TABLES?|GRANT|REVOKE|INSTALL|UNINSTALL|ANALYZE|OPTIMIZE|REPAIR|LOAD)\b/.test(w) && !/^CREATE TEMPORARY\b|^DROP TEMPORARY\b/.test(w)) {
+      ddlInside = true;
+      open = false;
+    }
+  }
+  return { open, ddlInside };
 }
 
 /** Text columns, where find-and-replace looks. */
@@ -461,6 +574,9 @@ async function tables(e, where) {
 const MYSQL_COLUMNS = 'SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION';
 const MYSQL_LINKS = 'SELECT COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL';
 // Ordered without ACTION_ORDER: that column is MySQL 5.7 / MariaDB 10.2 and later.
+/** The tables whose foreign keys point to a table ON DELETE CASCADE, SET NULL or SET DEFAULT: [table, rule, database]. */
+const MYSQL_CASCADES = "SELECT TABLE_NAME, DELETE_RULE, CONSTRAINT_SCHEMA FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND REFERENCED_TABLE_NAME = ? AND DELETE_RULE IN ('CASCADE', 'SET NULL', 'SET DEFAULT')";
+const PG_CASCADES = "SELECT cl.relname, CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' ELSE 'SET DEFAULT' END, n.nspname FROM pg_constraint c JOIN pg_class cl ON cl.oid = c.conrelid JOIN pg_namespace n ON n.oid = cl.relnamespace WHERE c.contype = 'f' AND c.confrelid = ?::regclass AND c.confdeltype IN ('c', 'n', 'd')";
 const MYSQL_TRIGGERS = 'SELECT TRIGGER_NAME, CONCAT(ACTION_TIMING, \' \', EVENT_MANIPULATION), ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY ACTION_TIMING DESC, EVENT_MANIPULATION, TRIGGER_NAME';
 /** A PostgreSQL table's columns: identity (PostgreSQL 10+) and generated (12+) only where the server has those. */
 const pgColumns = (sv) => `SELECT a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, pg_get_expr(d.adbin, d.adrelid), ${sv.atLeast(10) ? 'a.attidentity' : "''"}, ${sv.atLeast(12) ? 'a.attgenerated' : "''"} FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = ?::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`;
@@ -520,12 +636,12 @@ async function describeFast(e, t) {
   if (t.type !== 'view') {
     if (engine === 'mysql') {
       const ref = tableRef(engine, t);
-      const r = await batch(e, [MYSQL_COLUMNS, `SHOW INDEX FROM ${ref}`, `SHOW CREATE TABLE ${ref}`, MYSQL_LINKS], [t.db, t.name, t.db, t.name]);
-      if (r) return { ...mysqlDescribed(r[0].rows, r[1].rows, r[2].rows), links: r[3].rows };
+      const r = await batch(e, [MYSQL_COLUMNS, `SHOW INDEX FROM ${ref}`, `SHOW CREATE TABLE ${ref}`, MYSQL_LINKS, MYSQL_CASCADES], [t.db, t.name, t.db, t.name, t.db, t.name]);
+      if (r) return { ...mysqlDescribed(r[0].rows, r[1].rows, r[2].rows), links: r[3].rows, cascadeRows: r[4].rows };
     } else if (engine === 'postgres') {
       const ref = tableRef(engine, t);
-      const r = await batch(e, [pgColumns(serverOf(e)), PG_KEY, PG_INDEXES, PG_LINKS], [ref, ref, t.schema || 'public', t.name, ref]);
-      if (r) return { ...pgDescribed(t, r[0].rows, r[1].rows, r[2].rows, null), links: r[3].rows };
+      const r = await batch(e, [pgColumns(serverOf(e)), PG_KEY, PG_INDEXES, PG_LINKS, PG_CASCADES], [ref, ref, t.schema || 'public', t.name, ref, ref]);
+      if (r) return { ...pgDescribed(t, r[0].rows, r[1].rows, r[2].rows, null), links: r[3].rows, cascadeRows: r[4].rows };
     }
   }
   return describe(e, t);
@@ -838,10 +954,17 @@ function changeStatements(engine, tab, d, changes) {
     if (!sets.length) continue;
     const before = {};
     for (const [n] of sets) before[n] = row[shown.columns.findIndex((c) => c.name === n)];
-    out.push({ sql: `UPDATE ${ref} SET ${sets.map(([n]) => `${qi(engine, n)} = ?`).join(', ')} WHERE ${k.sql}${limit}`, params: [...sets.map(([, v]) => v), ...k.params], undo: !Object.values(before).every(whole) ? null : { kind: 'update', key: keyOf(d, shown.columns, row), before, summary: `Changed ${sets.map(([n]) => n).join(', ')} of ${keyText(keyOf(d, shown.columns, row))}` } });
+    // The row's key once changed (a key column edited too): where the undo finds it.
+    const key = keyOf(d, shown.columns, row);
+    const newKey = { ...key };
+    for (const [n, v] of sets) if (n in newKey) newKey[n] = v;
+    out.push({ sql: `UPDATE ${ref} SET ${sets.map(([n]) => `${qi(engine, n)} = ?`).join(', ')} WHERE ${k.sql}${limit}`, params: [...sets.map(([, v]) => v), ...k.params], undo: !Object.values(before).every(whole) ? null : { kind: 'update', key: newKey, before, summary: `Changed ${sets.map(([n]) => n).join(', ')} of ${keyText(key)}` } });
   }
   for (const ins of changes.inserts || []) {
     const sets = Object.entries(ins.values || {}).map(([c, v]) => [names[Number(c)], v]).filter(([n]) => writableColumn(d, n));
+    // A value shown cut short (long text, binary data) cannot be written whole: not a part of it.
+    const cut = sets.find(([, v]) => !whole(v));
+    if (cut) throw new Error(`A new row holds ${cut[0]} too long (or binary) to copy here: add that row with SQL`);
     const given = Object.fromEntries(sets);
     const key = d.pk.length && d.pk.every((k) => given[k] !== undefined && given[k] !== null) ? Object.fromEntries(d.pk.map((k) => [k, given[k]])) : null;
     const undo = { kind: 'insert', key, auto: !key && d.pk.length === 1 ? d.pk[0] : null, summary: 'Added a row' };
@@ -875,8 +998,26 @@ const keyText = (key) => Object.entries(key || {}).map(([k, v]) => `${k} ${v ===
 /** The rows a statement changed: as counted, or those it gave back (INSERT … RETURNING). */
 const rowsChanged = (r) => r.rowsAffected || (r.rows ? r.rows.length : 0);
 
-/** The saved statements as changes to undo later (newest first, the last CHANGES). */
-function rememberChanges(ws, tab, stmts, results) {
+/** The WHERE of a row by its key { column: value } (SQLite's rowid as "rowid"). */
+function keyMatch(engine, key) {
+  const ks = Object.keys(key);
+  return { sql: ks.map((k) => (key[k] === null ? `${qi(engine, k)} IS NULL` : `${qi(engine, k)} = ?`)).join(' AND '), params: ks.filter((k) => key[k] !== null).map((k) => key[k]) };
+}
+
+/** A row's values now (only `cols`, by its key): { found, values }. */
+async function rowNow(e, ref, key, cols) {
+  const engine = engineOf(e);
+  const w = keyMatch(engine, key);
+  const r = await q(e, `SELECT ${cols.map((c) => qi(engine, c)).join(', ')} FROM ${ref} WHERE ${w.sql} LIMIT 1`, w.params.length ? w.params : null, 1);
+  const row = rowsOf(r)[0];
+  return row ? { found: true, values: Object.fromEntries(cols.map((c, i) => [c, row[i]])) } : { found: false, values: {} };
+}
+
+/**
+ * The saved statements as changes to undo later (newest first, the last CHANGES), each with the row's values
+ * as saved (read back), so Undo can tell when someone changed the row since and leave it be.
+ */
+async function rememberChanges(ws, tab, stmts, results, e, d) {
   const at = Math.floor(Date.now() / 1000);
   const ref = tableRef(engineOf(nodeOf(ws, tab.node).entry), tab.table);
   const add = [];
@@ -884,7 +1025,7 @@ function rememberChanges(ws, tab, stmts, results) {
     const u = st.undo;
     const r = results[i];
     if (!u || (r && rowsChanged(r) === 0)) return;
-    const ch = { at, node: tab.node, table: tab.table.name, ref, kind: u.kind, summary: u.summary };
+    const ch = { at, node: tab.node, table: tab.table.name, ref, kind: u.kind, summary: u.summary, v: 2 };
     if (u.kind === 'update') Object.assign(ch, { key: u.key, before: u.before });
     else if (u.kind === 'delete') ch.row = u.row;
     else if (u.kind === 'insert') {
@@ -896,6 +1037,14 @@ function rememberChanges(ws, tab, stmts, results) {
     }
     add.push(ch);
   });
+  // How each changed row reads now (its own columns: not generated ones), the first 50.
+  const own = (d ? d.columns : []).filter((c) => !c.generated).map((c) => c.name);
+  for (const ch of add.filter((x) => x.kind !== 'delete').slice(0, 50)) {
+    const cols = ch.kind === 'update' ? Object.keys(ch.before) : own;
+    if (!cols.length) continue;
+    const now = await rowNow(e, ref, ch.key, cols).catch(() => null);
+    if (now && now.found) ch.after = now.values;
+  }
   ws.changes = [...add.reverse(), ...(ws.changes || [])].slice(0, CHANGES);
 }
 
@@ -917,6 +1066,60 @@ async function runTogether(e, stmts) {
     throw err;
   }
 }
+
+// ── Transactions of SQL tabs ──────────────────────────────────────────────
+
+const LOST_TX = 'The connection to the database ended (a network break, a server timeout, Stop, or a result far too long), and the transaction with it: the server rolled it back, so nothing in it was kept.';
+
+/**
+ * A mark of the connection now, to tell later whether a transaction is still on the connection it began on.
+ * One that ended is made again by FilePilot without a word, and the server rolled its transaction back.
+ */
+async function connectionMark(e) {
+  const engine = engineOf(e);
+  try {
+    if (engine === 'mysql') return String(first(await q(e, 'SELECT CONNECTION_ID()')));
+    if (engine === 'postgres') return String(first(await q(e, 'SELECT pg_backend_pid()')));
+    // SQLite: a number in the connection's own temporary database, set before the transaction (its rollback keeps it).
+    const mark = String(1 + Math.floor(Math.random() * 2e9));
+    await q(e, `PRAGMA temp.user_version = ${mark}`);
+    return mark;
+  } catch {
+    // Cannot be told (a server that will not say): not checked, rather than said lost.
+    return UNMARKED;
+  }
+}
+
+const UNMARKED = 'unmarked';
+
+/** Is the connection still the one marked? */
+async function stillMarked(e, mark) {
+  if (mark === null || mark === undefined) return false;
+  if (mark === UNMARKED) return true;
+  const engine = engineOf(e);
+  try {
+    const now = first(await q(e, engine === 'mysql' ? 'SELECT CONNECTION_ID()' : engine === 'postgres' ? 'SELECT pg_backend_pid()' : 'PRAGMA temp.user_version'));
+    return String(now) === String(mark);
+  } catch (err) {
+    // PostgreSQL refuses everything in a transaction that failed, until its end: it is still there.
+    return /transaction is aborted/i.test(String((err && err.message) || err));
+  }
+}
+
+/** The SQL tab, in any tab of Database explorer, with a transaction open on this saved database (one connection each). */
+function txTabOn(entryId) {
+  for (const w of workspaces.values()) for (const t of w.tabs) if (t.kind === 'query' && t.txOpen && (nodeOf(w, t.node) || {}).entry && nodeOf(w, t.node).entry.id === entryId) return t;
+  return null;
+}
+
+/** Refused while an SQL tab has a transaction open on this database: a change now would join it (or end it). */
+function noTransactionOn(e) {
+  const t = txTabOn(e.id);
+  if (t) throw new Error(`${t.label} in Database explorer has a transaction open on ${e.name}: Commit or Roll back there first`);
+}
+
+/** A table as a backup names it: PostgreSQL's outside public with its schema. */
+const tableKey = (e, t) => (engineOf(e) === 'postgres' && t.schema && t.schema !== 'public' ? `${t.schema}.${t.name}` : t.name);
 
 // ── Drawing ───────────────────────────────────────────────────────────────
 
@@ -1336,6 +1539,7 @@ async function drawTableTab(ws, tab, production, gridId = 'rows') {
   if (!tab.rels) {
     tab.rels = await relationsOf(e, tab.table, wpPrefixOf(list) || '', d.links).catch(() => ({}));
     tab.choices = await choicesAll(ws, n, list, tab.rels).catch(() => ({}));
+    tab.cascades = editable ? await cascadesOf(e, tab.table, list, d.cascadeRows).catch(() => []) : [];
   }
   const pinned = (ws.pinned || []).includes(`${tab.node}#${tab.table.name}`);
   const chips = tab.filters.map((f, i) => `<span class="dbx-chip">${esc(f.raw ? f.raw : `${f.column} ${f.isNull ? 'is NULL' : f.contains !== undefined ? `contains ${f.contains}` : `= ${f.value}`}`)}${btn(`unfilter:${i}`, '×', `aria-label="Remove filter"`)}</span>`).join('');
@@ -1437,6 +1641,7 @@ function gridSpec(e, tab, d, rows, gridCols, hidden, editable, isTable, producti
     empty: tab.search || tab.filters.length ? 'No rows match.' : 'This table is empty. Right-click → Add a row.',
     preview: tab.preview,
     confirmSave: production ? `${tab.table.name} is on a production server. Save the changes?` : null,
+    confirmDelete: tab.cascades && tab.cascades.length ? `${cascadeWords(tab.table.name, tab.cascades)} Delete them?` : null,
     filterable: true,
     status: e.readOnly ? 'Read only' : !d.pk.length && isTable ? 'No primary key: change rows with SQL' : !isTable ? 'A view: read only' : engineLabel(e),
   };
@@ -1481,6 +1686,51 @@ async function relationsInto(e, t, list, prefix, known) {
   for (const x of r) out.push({ table: String(x[0]), column: String(x[1]), toColumn: String(x[2]) });
   if (prefix) for (const l of wpLinks(prefix)) if (l.to === t.name && list.some((y) => y.name === l.table) && !out.some((o) => o.table === l.table && o.column === l.column)) out.push({ table: l.table, column: l.column, toColumn: l.toColumn, inferred: true });
   return out;
+}
+
+/**
+ * The tables whose rows a delete here changes too: their foreign keys point here ON DELETE CASCADE (their
+ * rows deleted, and theirs in turn), SET NULL or SET DEFAULT. [{ table, schema, rule }]
+ */
+async function cascadesOf(e, t, list, known) {
+  const engine = engineOf(e);
+  const out = [];
+  const seen = new Set([t.name]);
+  let todo = [t];
+  for (let depth = 0; depth < 5 && todo.length; depth++) {
+    const next = [];
+    for (const x of todo) {
+      let rows = [];
+      // The table's own were read with its description (describeFast).
+      if (depth === 0 && known) rows = known.map((r) => [String(r[0]), String(r[1]), String(r[2] || '')]);
+      else if (engine === 'mysql') rows = rowsOf(await q(e, MYSQL_CASCADES, [x.db || t.db, x.name]).catch(() => [])).map((r) => [String(r[0]), String(r[1]), String(r[2])]);
+      else if (engine === 'postgres') rows = rowsOf(await q(e, PG_CASCADES, [tableRef(engine, x)]).catch(() => [])).map((r) => [String(r[0]), String(r[1]), String(r[2])]);
+      else {
+        // SQLite acts on them only with foreign keys on (FilePilot's connections have them on).
+        if (depth === 0 && String(first(await q(e, 'PRAGMA foreign_keys').catch(() => []))) !== '1') return [];
+        for (const y of list.filter((z) => z.type === 'table').slice(0, 300)) for (const f of rowsOf(await q(e, `PRAGMA foreign_key_list(${qi(engine, y.name)})`).catch(() => []))) if (String(f[2]) === x.name && /CASCADE|SET NULL|SET DEFAULT/i.test(String(f[6]))) rows.push([y.name, String(f[6]).toUpperCase(), '']);
+      }
+      for (const [name, rule, where] of rows) {
+        if (out.some((o) => o.table === name && o.rule === rule)) continue;
+        out.push({ table: name, rule, schema: engine === 'postgres' ? where : undefined, db: engine === 'mysql' ? where : undefined });
+        // Rows deleted there delete theirs in turn.
+        if (rule === 'CASCADE' && !seen.has(name)) {
+          seen.add(name);
+          next.push({ name, schema: engine === 'postgres' ? where : undefined, db: engine === 'mysql' ? where : undefined });
+        }
+      }
+    }
+    todo = next;
+  }
+  return out;
+}
+
+/** In words: what deleting rows of `name` does to other tables. */
+function cascadeWords(name, cascades) {
+  const del = [...new Set(cascades.filter((c) => c.rule === 'CASCADE').map((c) => c.table))];
+  const nul = [...new Set(cascades.filter((c) => c.rule !== 'CASCADE').map((c) => c.table))];
+  const parts = [del.length ? `also deletes the rows pointing to them in ${del.join(', ')}` : '', nul.length ? `${del.length ? 'and ' : 'also '}empties their links in ${nul.join(', ')}` : ''].filter(Boolean);
+  return `Deleting rows of ${name} ${parts.join(' ')} (the database does it: ON DELETE ${del.length ? 'CASCADE' : 'SET NULL'}). FilePilot backs those tables up first.`;
 }
 
 /** An index's columns: listed by MySQL and SQLite, read from its definition on PostgreSQL. */
@@ -1598,7 +1848,7 @@ async function drawQueryTab(ws, tab, production) {
   const snips = ws.snippets || [];
   const kept = `<details class="dbx-menu"><summary>Saved</summary><div style="left:0;right:auto;width:360px">${snips.map((x, k) => `<div class="dbx-snip">${btn(`snip:${k}`, esc(x.name), `title="${esc(x.sql.slice(0, 300))}"`)}${btn(`snip-del:${k}`, '×', `class="dbx-ghost" aria-label="Forget ${esc(x.name)}"`)}</div>`).join('') || '<span class="fp-muted" style="padding:6px 8px">None yet.</span>'}<div class="dbx-snip-new"><input name="snipname" placeholder="Name this SQL" data-submit="snip-save" aria-label="Name">${btn('snip-save', 'Keep')}</div></div></details>`;
   const tx = tab.txOpen
-    ? `<span class="fp-badge warn" title="Changes wait for Commit">In a transaction</span>${btn('commit', 'Commit', 'class="primary"')}${btn('rollback', 'Roll back')}`
+    ? `<span class="fp-badge warn" title="Changes wait for Commit. Rows it changed stay locked for others (the site too) until Commit or Roll back.">In a transaction</span>${btn('commit', 'Commit', 'class="primary"')}${btn('rollback', 'Roll back')}`
     : `<label class="fp-check" title="Changes wait for Commit or Roll back"><input type="checkbox" name="tx" data-action="tx" ${tab.tx ? 'checked' : ''}> Transaction</label>`;
   return {
     main: `<div class="dbx-bar">${btn('run', `${icon('Play')} Run`, 'class="primary" title="Run all (Ctrl+Enter)"')}${btn('stop', `${icon('Square')} Stop`, 'class="danger" data-while-busy title="Stop the query on the server"')}${btn('run-sel', 'Run selection', 'title="Run what is selected"')}${btn('explain', 'Explain', 'title="How the database will find the rows"')}${btn('format', 'Format', 'class="dbx-ghost" title="Lay the SQL out"')}${pick}${recent}${kept}<span style="flex:1"></span>${tx}${tab.timing ? `<span class="fp-muted">${esc(tab.timing)}</span>` : ''}</div>
@@ -1618,7 +1868,8 @@ function pendingNote(p) {
 function changedTable(sql) {
   for (const s of statementsOf(sql)) {
     const m = s.match(/^(?:update|delete\s+from|insert\s+(?:ignore\s+)?into|replace\s+into)\s+([`"\w.]+)/i);
-    if (m) return m[1].split('.').pop().replace(/[`"]/g, '');
+    // With its schema or database when it names one (shop.posts).
+    if (m) return m[1].replace(/[`"]/g, '');
   }
   return null;
 }
@@ -1897,6 +2148,31 @@ function addressPairs(fromHome, toHome, fromSite, toSite) {
   return pairs;
 }
 
+/** What a database is, to tell one saved twice from two databases (null when the server will not say). */
+async function databaseIdentity(n) {
+  const e = n.entry;
+  const engine = engineOf(e);
+  if (engine === 'sqlite') return `sqlite|${e.connection || 'local'}|${String(e.file || '').replace(/\\/g, '/').toLowerCase()}`;
+  try {
+    if (engine === 'mysql') {
+      // server_uuid: MySQL 5.6+; MariaDB has none: its host, port, id and data folder instead.
+      const uuid = await q(e, 'SELECT @@server_uuid').then(first).catch(() => null);
+      const host = uuid ? [uuid] : rowsOf(await q(e, 'SELECT @@hostname, @@port, @@server_id, @@datadir'))[0] || [];
+      return `mysql|${host.join('|')}|${String(n.where || '').toLowerCase()}`;
+    }
+    const r = rowsOf(await q(e, "SELECT current_database(), current_setting('port'), pg_postmaster_start_time()::text"))[0] || [];
+    return `postgres|${r.join('|')}|${n.where || 'public'}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Refused when two databases are one (the same saved twice, e.g. once directly and once through SSH). */
+async function notTheSame(a, b) {
+  const [x, y] = [await databaseIdentity(a), await databaseIdentity(b)];
+  if (x && y && x === y) throw new Error(`${a.label} and ${b.label} are the same database (saved twice in Database explorer): nothing was copied`);
+}
+
 /**
  * Copy the WordPress site of `src` into `dst`: its tables, then the address
  * put right everywhere (serialized values kept valid), staging's own address
@@ -1906,6 +2182,7 @@ function addressPairs(fromHome, toHome, fromSite, toSite) {
 async function copySite(src, dst, opts, copy) {
   if (engineOf(src.entry) !== engineOf(dst.entry)) throw new Error('Both databases must be of the same kind (MySQL with MySQL, PostgreSQL with PostgreSQL)');
   if (src.key === dst.key) throw new Error('Choose another database to copy into');
+  await notTheSame(src, dst);
   const from = await wpSite(src);
   if (!from.prefix) throw new Error(`${src.label} has no WordPress tables`);
   const before = await wpSite(dst);
@@ -1951,6 +2228,25 @@ async function copySite(src, dst, opts, copy) {
   return { tables: only.length, statements: copied.statements || 0, failed: copied.failed || 0, replaced, from: from.home, to: toHome, prefix: from.prefix, multisite };
 }
 
+/** Characters a part when a value longer than a cell is read whole (4 bytes each at most: under the 256 KB of a cell). */
+const PART = 50000;
+
+/**
+ * A text value FilePilot gave cut short ({ $text, size }), read whole in parts by its row's key; null when
+ * it cannot be (it changed meanwhile, or the parts do not add up).
+ */
+async function wholeText(e, t, key, keyValue, col, size) {
+  const engine = engineOf(e);
+  const c = engine === 'postgres' ? `${qi(engine, col)}::text` : engine === 'mysql' ? `CAST(${qi(engine, col)} AS CHAR)` : qi(engine, col);
+  const sub = engine === 'mysql' ? 'SUBSTRING' : 'substr';
+  const n = Math.ceil(Number(size) / PART) + 1;
+  const parts = Array.from({ length: n }, (_, i) => `${sub}(${c}, ${i * PART + 1}, ${PART})`);
+  const row = rowsOf(await q(e, `SELECT ${parts.join(', ')} FROM ${tableRef(engine, t)} WHERE ${qi(engine, key)} = ?`, [keyValue], 1))[0];
+  if (!row || row.some((p) => p !== null && typeof p !== 'string')) return null;
+  const text = row.map((p) => p || '').join('');
+  return enc.encode(text).length === Number(size) ? text : null;
+}
+
 /** Find (and replace) in every text column; tables without a one-column key are listed as skipped. */
 async function findReplace(e, where, list, opts, dry) {
   const engine = engineOf(e);
@@ -1958,9 +2254,24 @@ async function findReplace(e, where, list, opts, dry) {
   if (!find) throw new Error('Write what to find');
   // left: values holding the text, serialized in a way that cannot be read, so left as they are (rather than broken).
   const report = { dry, total: 0, tables: [], left: 0 };
+  try {
+    await findReplaceIn(e, list, opts, dry, report);
+  } catch (err) {
+    // Each value is written as it is replaced: say how far it got.
+    if (!dry && report.rows) throw new Error(`${(err && err.message) || err}. ${plural(report.rows, 'row')} were changed before this; Backups FilePilot made can put the database back as it was.`);
+    throw err;
+  }
+  void where;
+  return report;
+}
+
+async function findReplaceIn(e, list, opts, dry, report) {
+  const engine = engineOf(e);
+  const find = opts.find;
   for (const t of list.filter((x) => x.type === 'table' && (!opts.prefix || x.name.startsWith(opts.prefix)))) {
     const d = await describe(e, t);
-    const cols = d.columns.filter((c) => isTextType(c.type)).map((c) => c.name);
+    // Text columns: not ENUM or SET ones (a value outside their list is refused), nor generated ones.
+    const cols = d.columns.filter((c) => isTextType(c.type) && !/^(enum|set)\(/i.test(c.type) && !c.generated).map((c) => c.name);
     if (!cols.length) continue;
     const key = d.rowid ? 'rowid' : d.pk.length === 1 ? d.pk[0] : null;
     if (!key) {
@@ -1982,25 +2293,36 @@ async function findReplace(e, where, list, opts, dry) {
         last = row[0];
         const sets = [];
         const vals = [];
-        cols.forEach((c, i) => {
-          const old = row[i + 1];
-          if (typeof old !== 'string' || !old.includes(find)) return;
+        for (let i = 0; i < cols.length; i++) {
+          const c = cols[i];
+          let old = row[i + 1];
+          // Longer than a cell (page builders' data): read whole first.
+          if (old && typeof old === 'object' && '$text' in old) {
+            const full = Number(old.size) <= 16 * 1024 * 1024 ? await wholeText(e, t, key, row[0], c, old.size) : null;
+            if (full === null) {
+              report.left += 1;
+              continue;
+            }
+            old = full;
+          }
+          if (typeof old !== 'string' || !old.includes(find)) continue;
           const now = replaceIn(old, find, opts.repl);
           if (now !== old) {
             count += old.split(find).length - 1;
             sets.push(`${qi(engine, c)} = ?`);
             vals.push(now);
           } else if (opts.repl !== find) report.left += 1;
-        });
-        if (!dry && sets.length) await q(e, `UPDATE ${tableRef(engine, t)} SET ${sets.join(', ')} WHERE ${qi(engine, key)} = ?`, [...vals, row[0]]);
+        }
+        if (!dry && sets.length) {
+          await q(e, `UPDATE ${tableRef(engine, t)} SET ${sets.join(', ')} WHERE ${qi(engine, key)} = ?`, [...vals, row[0]]);
+          report.rows = (report.rows || 0) + 1;
+        }
       }
       if (rows.length < 200) break;
     }
     report.total += count;
     report.tables.push({ name: t.name, count });
   }
-  void where;
-  return report;
 }
 
 FilePilotAPI.registerPanel('browser', {
@@ -2032,7 +2354,14 @@ FilePilotAPI.registerPanel('browser', {
       // An SQL tab's open transaction holds the connection every tab of its database shares: another change
       // now would join it (or, in MySQL, commit it). Refused until it is committed or rolled back.
       const here = curNode();
-      const txTab = here && ws.tabs.find((t) => t.kind === 'query' && t.txOpen && t !== tab && (nodeOf(ws, t.node) || {}).entry === here.entry);
+      const open = here && here.entry ? txTabOn(here.entry.id) : null;
+      const txTab = open && open !== tab ? open : null;
+      // These close the connection (and the transaction on it), or move the tab's transaction to another.
+      if (/^(refresh-all|retry)$/.test(verb)) {
+        const busy = list.map((x) => txTabOn(x.id)).find(Boolean);
+        if (busy) throw new Error(`${busy.label} has a transaction open: Commit or Roll back there first`);
+      }
+      if (verb === 'qnode' && tab && tab.txOpen) throw new Error('This tab has a transaction open on its database: Commit or Roll back first');
       if (txTab && !VIEW_ONLY.has(verb) && !/^(run|run-sel|run-anyway|commit|rollback)$/.test(verb) && !(verb === 'tool' && arg !== 'import')) throw new Error(`${txTab.label} has a transaction open on this database: Commit or Roll back there first`);
       if (txTab && /^(run|run-sel|run-anyway)$/.test(verb) && changesData(String(values.sql || ''))) throw new Error(`${txTab.label} has a transaction open on this database: Commit or Roll back there first, or run this there`);
       switch (verb) {
@@ -2065,7 +2394,8 @@ FilePilotAPI.registerPanel('browser', {
           const closing = ws.tabs.find((t) => t.id === arg);
           if (closing && closing.kind === 'query' && closing.txOpen) {
             const cn = nodeOf(ws, closing.node);
-            if (cn) await q(cn.entry, 'ROLLBACK').catch(() => {});
+            if (cn && (await stillMarked(cn.entry, closing.txMark))) await q(cn.entry, 'ROLLBACK').catch(() => {});
+            closing.txOpen = false;
             say('info', `${closing.label} was closed and its transaction rolled back: nothing it changed was kept.`);
           }
           const at = ws.tabs.findIndex((t) => t.id === arg);
@@ -2203,7 +2533,10 @@ FilePilotAPI.registerPanel('browser', {
           if (!tab || tab.kind !== 'table') break;
           const e = curNode().entry;
           const d = tab.desc || (tab.desc = await describe(e, tab.table));
-          const stmts = changeStatements(engineOf(e), tab, d, JSON.parse(String(values.changes || '{}')));
+          const changes = JSON.parse(String(values.changes || '{}'));
+          // Changes are by row number: of the rows the grid was given. Rows read again since are others.
+          if (changes.version && changes.version !== `${tab.id}:${tab.shownKey || tab.loads}`) throw new Error('The rows were read again since these changes were made, so nothing was saved: make them again');
+          const stmts = changeStatements(engineOf(e), tab, d, changes);
           if (verb === 'grid-preview') {
             tab.preview = previewOf(stmts, engineOf(e)) || '(nothing to change)';
             return true;
@@ -2211,9 +2544,12 @@ FilePilotAPI.registerPanel('browser', {
           if (!stmts.length) break;
           if (e.readOnly) throw new Error('This database is open read only: turn Read only off in its overview to change it');
           const deletes = stmts.filter((x) => /^DELETE /.test(x.sql)).length;
-          if (deletes >= 10) await backupFirst(ws, tab.node, `before deleting ${deletes} rows of ${tab.table.name}`, [tab.table.name]);
+          // Rows other tables point to ON DELETE CASCADE take theirs with them: those tables backed up too.
+          // Asked again (not the kept ones): it is about to delete.
+          const cascades = deletes ? await cascadesOf(e, tab.table, ws.tables[tab.node] || []).catch(() => []) : [];
+          if (deletes >= 10 || cascades.length) await backupFirst(ws, tab.node, `before deleting ${plural(deletes, 'row')} of ${tab.table.name}`, [tableKey(e, tab.table), ...cascades.map((c) => tableKey(e, { schema: c.schema, name: c.table }))]);
           const results = await runTogether(e, stmts);
-          rememberChanges(ws, tab, stmts, results);
+          await rememberChanges(ws, tab, stmts, results, e, d);
           const missed = results.filter((r) => r && rowsChanged(r) === 0).length;
           tab.preview = null;
           tab.loads += 1;
@@ -2235,14 +2571,25 @@ FilePilotAPI.registerPanel('browser', {
           if (!sql) throw new Error('Write SQL to run');
           const engine = engineOf(n.entry);
           if (verb === 'explain') {
-            const one = statementsOf(sql)[0];
-            if (!one || !/^(select|with|update|delete|insert)\b/i.test(one)) throw new Error('Explain works on a SELECT, UPDATE, DELETE or INSERT');
-            sql = `${engine === 'sqlite' ? 'EXPLAIN QUERY PLAN' : 'EXPLAIN'} ${one}`;
+            const one = splitSql(sql, engine)[0];
+            if (!one || !/^(select|with|update|delete|insert)\b/i.test(one.code)) throw new Error('Explain works on a SELECT, UPDATE, DELETE or INSERT');
+            sql = `${engine === 'sqlite' ? 'EXPLAIN QUERY PLAN' : 'EXPLAIN'} ${one.sql}`;
           }
           tab.ranSel = picked || '';
           const info = opened.get(n.entry.id) ? opened.get(n.entry.id).info : null;
-          const changes = changesData(sql);
+          // EXPLAIN (without ANALYZE) shows the plan only.
+          const changes = verb !== 'explain' && changesData(sql, engine);
           if (changes && n.entry.readOnly) throw new Error('This database is open read only: unlock it in the overview to change data');
+          // The tab's transaction: still on the connection it began on (else the server rolled it back with that one)?
+          if (tab.txOpen && !(await stillMarked(n.entry, tab.txMark))) {
+            tab.txOpen = false;
+            tab.txMark = null;
+            throw new Error(`${LOST_TX} Nothing was run now: run it again to run it without one, or tick Transaction first.`);
+          }
+          const stmts = splitSql(sql, engine);
+          const opening = verb !== 'explain' && tab.tx && !tab.txOpen && changes;
+          const after = transactionAfter(stmts, engine, tab.txOpen || opening);
+          if (engine === 'mysql' && (tab.txOpen || opening) && after.ddlInside) throw new Error('MySQL saves (commits) an open transaction at once when it runs CREATE, ALTER, DROP, RENAME, TRUNCATE or LOCK TABLES: Commit or Roll back first (or untick Transaction), then run it');
           // Before changing rows: how many, and a word when it is every row or production.
           if (verb !== 'run-anyway' && changes) {
             const bare = withoutWhere(sql);
@@ -2260,39 +2607,60 @@ FilePilotAPI.registerPanel('browser', {
           tab.pending = null;
           if (risky && !tab.txOpen) {
             const target = changedTable(sql);
-            await backupFirst(ws, n.key, `before ${sql.replace(/\s+/g, ' ').slice(0, 40)}`, target ? [target] : undefined);
+            await backupFirst(ws, n.key, `before ${sql.replace(/\s+/g, ' ').slice(0, 40)}`, target ? [tableKey(n.entry, target.includes('.') ? { schema: target.split('.')[0], name: target.split('.').pop() } : { schema: n.where, name: target })] : undefined);
           }
           // In the same call as the SQL: a new connection (after an idle one was closed) gets it too.
           let pre = engine === 'mysql' && n.where ? `USE ${qi('mysql', n.where)};\n` : engine === 'postgres' && n.where ? `SET search_path TO ${qi('postgres', n.where)}, public;\n` : '';
-          const opening = tab.tx && !tab.txOpen && changes;
           if (opening) pre += engine === 'mysql' ? 'START TRANSACTION;\n' : 'BEGIN;\n';
+          // A transaction this run leaves open (the tab's, or a BEGIN of its own): its connection marked first.
+          const wasOpen = !!tab.txOpen;
+          const mark = wasOpen ? tab.txMark : after.open ? await connectionMark(n.entry) : null;
           if (verb !== 'explain') ws.history = [sql, ...(ws.history || []).filter((h) => h !== sql)].slice(0, HISTORY);
           const t0 = Date.now();
           // What runs now, for Stop (pressed while this waits: data-while-busy).
           ws.running = { entry: n.entry.id, tab: tab.id };
           try {
             const skip = (pre.match(/;\n/g) || []).length;
-            const res = (await q(n.entry, pre + sql, null, SQL_ROWS)).slice(skip);
-            if (opening) tab.txOpen = true;
+            // In a transaction, a long result is counted further before FilePilot gives up on it (and the connection with it).
+            const res = (await q(n.entry, pre + sql, null, after.open || wasOpen ? 5000 : SQL_ROWS)).slice(skip);
+            tab.txOpen = after.open;
+            tab.txMark = after.open ? mark : null;
             tab.results = res.filter((r) => r.columns.length);
+            // The statement each result came from (to export it), when each statement gave one.
+            tab.resultSql = res.length === stmts.length ? res.map((r, k) => (r.columns.length ? stmts[k].sql : null)).filter((x, k) => res[k].columns.length) : null;
             tab.messages = res.map((r, k) => ({ text: r.columns.length ? `Statement ${k + 1}: ${plural(r.rowCount, 'row')}` : `Statement ${k + 1}: ${plural(r.rowsAffected, 'row')} changed${r.lastInsertId ? `, new id ${r.lastInsertId}` : ''}` }));
-            tab.resultIdx = tab.results.length ? 0 : 0;
-            if (!tab.results.length) tab.resultIdx = 0;
+            tab.resultIdx = 0;
             tab.timing = `${Date.now() - t0} ms`;
-            if (changesData(sql)) {
+            if (changes) {
               ws.tables = {};
               for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
             }
+            // A result far too long ends its connection (FilePilot opens another): the transaction went with it.
+            if (tab.txOpen && !(await stillMarked(n.entry, mark))) {
+              tab.txOpen = false;
+              tab.txMark = null;
+              tab.messages.push({ text: LOST_TX, bad: true });
+              say('error', LOST_TX);
+            }
           } catch (err) {
             tab.results = [];
-            // The transaction this run began failed with it: rolled back, or PostgreSQL would refuse
-            // everything after on this connection (every tab of this database shares it).
-            if (opening) await q(n.entry, 'ROLLBACK').catch(() => {});
+            tab.resultSql = null;
             const stopped = /^Stopped/.test(String((err && err.message) || err));
+            // Still on the connection the transaction began on? Stop, a lost connection or a too long result end it.
+            const lost = (wasOpen || after.open) && mark !== null && !(await stillMarked(n.entry, mark));
+            // A transaction this run began (Transaction ticked, or its own BEGIN) failed with it: rolled back, or
+            // PostgreSQL would refuse everything after on this connection (every tab of this database shares it).
+            const began = !wasOpen && after.open;
+            if (began && !lost) await q(n.entry, 'ROLLBACK').catch(() => {});
+            if (lost || began) {
+              tab.txOpen = false;
+              tab.txMark = null;
+            }
+            const why = (err && err.message) || String(err);
             tab.messages = stopped
-              ? [{ text: `Stopped after ${((Date.now() - t0) / 1000).toFixed(1)} s: the server cancelled the query.${tab.txOpen || (tab.tx && changesData(sql)) ? ' The transaction is still open: Commit or Roll back.' : changesData(sql) ? ' Rows it changed before stopping stay changed, unless it ran in a transaction.' : ''}` }]
-              : [{ text: `${err.message || String(err)}${opening ? ' Nothing was kept: the transaction was rolled back.' : tab.txOpen && engine === 'postgres' ? ' PostgreSQL now refuses everything in this transaction: Roll back.' : ''}`, bad: true }];
-            if (stopped) say('info', 'Stopped.');
+              ? [{ text: `Stopped after ${((Date.now() - t0) / 1000).toFixed(1)} s: the server cancelled the query.${lost ? ` ${LOST_TX}` : began ? ' Nothing was kept: the transaction it began was rolled back.' : tab.txOpen ? ' The transaction is still open: Commit or Roll back.' : changes ? ' Rows it changed before stopping stay changed, unless it ran in a transaction.' : ''}`, bad: lost }]
+              : [{ text: `${why}${lost ? ` ${LOST_TX}` : began ? ' Nothing was kept: the transaction was rolled back.' : tab.txOpen && engine === 'postgres' ? ' PostgreSQL now refuses everything in this transaction: Roll back.' : ''}`, bad: true }];
+            if (stopped) say(lost ? 'error' : 'info', lost ? LOST_TX : 'Stopped.');
             tab.timing = `${Date.now() - t0} ms`;
           } finally {
             ws.running = null;
@@ -2325,6 +2693,12 @@ FilePilotAPI.registerPanel('browser', {
         case 'rollback': {
           if (!tab || tab.kind !== 'query') break;
           const n = nodeOf(ws, tab.node) || curNode();
+          if (!tab.txOpen) throw new Error('No transaction is open in this tab');
+          if (!(await stillMarked(n.entry, tab.txMark))) {
+            tab.txOpen = false;
+            tab.txMark = null;
+            throw new Error(`${LOST_TX}${verb === 'commit' ? ' Nothing was committed: run its SQL again to make the changes.' : ''}`);
+          }
           try {
             await q(n.entry, verb === 'commit' ? 'COMMIT' : 'ROLLBACK');
             say('ok', verb === 'commit' ? 'Committed: the changes are saved.' : 'Rolled back: nothing was changed.');
@@ -2334,6 +2708,7 @@ FilePilotAPI.registerPanel('browser', {
             throw new Error(`${verb === 'commit' ? 'The commit failed, so nothing was saved' : 'Rolling back failed'}: ${(err && err.message) || err}`);
           } finally {
             tab.txOpen = false;
+            tab.txMark = null;
           }
           ws.tables = {};
           for (const t of ws.tabs) if (t.kind === 'table') ((t.desc = null), (t.loads += 1));
@@ -2360,8 +2735,15 @@ FilePilotAPI.registerPanel('browser', {
         case 'export-result': {
           if (!tab || tab.kind !== 'query') break;
           const n = nodeOf(ws, tab.node) || curNode();
+          const engine = engineOf(n.entry);
+          // Exporting runs the statement again: only the one that gave this result, and only one that changes nothing.
+          const stmt = tab.resultSql && tab.resultSql[Math.min(tab.resultIdx || 0, tab.resultSql.length - 1)];
+          if (!stmt) throw new Error('Export works on the result of a SELECT: run it in a tab of its own, then export');
+          if (changesData(stmt, engine)) throw new Error('That result came from SQL that changes data, and exporting runs it again: export a SELECT');
           const o = await connect(n.entry);
-          const r = await FilePilotAPI.db.export(o.handle, { sql: tab.sql, format: 'csv', name: 'result' });
+          if (engine === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
+          else if (engine === 'postgres' && n.where) await q(n.entry, `SET search_path TO ${qi('postgres', n.where)}, public`);
+          const r = await FilePilotAPI.db.export(o.handle, { sql: stmt, format: 'csv', name: 'result' });
           if (r) say('ok', `Exported ${plural(r.rows, 'row')} to ${r.path}.`);
           break;
         }
@@ -2386,7 +2768,9 @@ FilePilotAPI.registerPanel('browser', {
           const engine = engineOf(e);
           const t = tab.table;
           if (e.readOnly) throw new Error('This database is open read only');
-          await backupFirst(ws, tab.node, `before ${verb === 'drop-table' ? 'deleting' : 'emptying'} ${t.name}`, [t.name]);
+          // SQLite empties with DELETE, which takes rows of tables pointing here ON DELETE CASCADE with it.
+          const cascades = engine === 'sqlite' ? await cascadesOf(e, t, ws.tables[tab.node] || []).catch(() => []) : [];
+          await backupFirst(ws, tab.node, `before ${verb === 'drop-table' ? 'deleting' : 'emptying'} ${t.name}`, [tableKey(e, t), ...cascades.map((c) => c.table)]);
           await q(e, verb === 'drop-table' ? `DROP TABLE ${tableRef(engine, t)}` : engine === 'sqlite' ? `DELETE FROM ${tableRef(engine, t)}` : `TRUNCATE TABLE ${tableRef(engine, t)}`);
           say('ok', verb === 'drop-table' ? `Deleted the table ${t.name}.` : `Emptied ${t.name}.`);
           delete ws.tables[tab.node];
@@ -2678,11 +3062,58 @@ function keptAttributes(line, type) {
     if (co && !/\bCOLLATE\b/i.test(type)) typeTail += ` COLLATE ${co[1]}`;
   }
   let end = '';
+  // MySQL 8's INVISIBLE and SRID come as version comments (/*!80023 INVISIBLE */); MariaDB writes INVISIBLE.
+  for (const c of line.match(/\/\*!\d+ [^*]*\*\//g) || []) end += ` ${c}`;
+  if (/\sINVISIBLE\b/.test(line.replace(/\/\*[\s\S]*?\*\//g, ''))) end += ' INVISIBLE';
   const on = line.match(/\bON UPDATE (CURRENT_TIMESTAMP(?:\(\d*\))?)/i);
   if (on && /time|date/i.test(type)) end += ` ON UPDATE ${on[1]}`;
   const cm = line.match(/\bCOMMENT ('(?:[^'\\]|''|\\.)*')/i);
   if (cm) end += ` COMMENT ${cm[1]}`;
-  return { typeTail, end };
+  return { typeTail, end, def: defaultClause(line) };
+}
+
+/**
+ * The column's DEFAULT as SHOW CREATE TABLE writes it, kept whole when the default is not changed: a quoted
+ * value, a number or word, or an expression (MySQL 8's (uuid()), MariaDB's uuid() or concat('a', 'b')).
+ */
+function defaultClause(line) {
+  // After the column's name (which may hold the word).
+  const body = String(line).replace(/^`(?:[^`]|``)*`/, '');
+  const m = /\sDEFAULT\s+/i.exec(body);
+  if (!m) return '';
+  const rest = body.slice(m.index + m[0].length);
+  const quoted = (from) => {
+    let j = from + 1;
+    for (; j < rest.length; j++) {
+      if (rest[j] === '\\') {
+        j++;
+        continue;
+      }
+      if (rest[j] === "'") {
+        if (rest[j + 1] === "'") {
+          j++;
+          continue;
+        }
+        return j;
+      }
+    }
+    return rest.length - 1;
+  };
+  // A quoted value, with a character set or b'' / x'' before it.
+  const q0 = rest.match(/^(_\w+|[bBxXnN])?'/);
+  if (q0) return rest.slice(0, quoted(q0[0].length - 1) + 1);
+  // An expression: (…) or name(…), its parentheses balanced (quotes inside skipped).
+  const p0 = rest.match(/^\w*\(/);
+  if (p0) {
+    let depth = 0;
+    for (let j = p0[0].length - 1; j < rest.length; j++) {
+      if (rest[j] === "'") j = quoted(j);
+      else if (rest[j] === '(') depth++;
+      else if (rest[j] === ')' && --depth === 0) return rest.slice(0, j + 1);
+    }
+    return '';
+  }
+  return (rest.match(/^[^\s,]+/) || [''])[0];
 }
 
 /** The statements that add a column (old: null) or change one, as each engine can. */
@@ -2693,7 +3124,9 @@ function alterColumnSql(engine, ref, old, f, oldLine = '') {
   const same = (a, b) => String(a ?? '') === String(b ?? '');
   if (engine === 'mysql') {
     const kept = keptAttributes(oldLine, f.type);
-    return [`ALTER TABLE ${ref} CHANGE COLUMN ${qi(engine, old.name)} ${columnDef(engine, { ...f, type: f.type + kept.typeTail, auto: old.auto })}${kept.end}`];
+    // A default not changed is written as it was (an expression stays one, not turned into text).
+    const keepDef = same(f.def, old.def) && kept.def && !(/^NULL$/i.test(kept.def) && !f.nullable);
+    return [`ALTER TABLE ${ref} CHANGE COLUMN ${qi(engine, old.name)} ${columnDef(engine, { ...f, type: f.type + kept.typeTail, auto: old.auto, def: keepDef ? '' : f.def })}${keepDef ? ` DEFAULT ${kept.def}` : ''}${kept.end}`];
   }
   if (engine === 'sqlite') {
     if (!same(f.type, old.type) || !!f.nullable !== !!old.nullable || !same(f.def, old.def)) throw new Error('SQLite can only rename a column here: change its type with SQL (a new table, then copy the rows)');
@@ -3219,6 +3652,13 @@ const writable = (n) => {
 /** The New table form's values, kept to draw it again. */
 const tableForm = (values) => Object.fromEntries(Object.entries(values).filter(([k]) => /^(tname|autoId|c\d+(name|type|null|def))$/.test(k)));
 
+/** Text as a MySQL quoted string, by the session's sql_mode (account names and passwords take no other form of value). */
+async function mysqlQuoted(e, text) {
+  const mode = String(first(await q(e, 'SELECT @@SESSION.sql_mode').catch(() => [])) || '');
+  const s = String(text);
+  return `'${(/NO_BACKSLASH_ESCAPES/i.test(mode) ? s : s.replace(/\\/g, '\\\\')).replace(/'/g, "''")}'`;
+}
+
 /** Every other action of the server tab: the tool tabs, the structure, quick open. */
 async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
   const reloadAll = () => {
@@ -3281,6 +3721,8 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
     case 'readonly': {
       const n = curNode();
       if (!n) return true;
+      // The connection is opened again, which would end a transaction on it.
+      noTransactionOn(n.entry);
       n.entry.readOnly = !n.entry.readOnly;
       await store();
       // The server holds the session to it: open it again.
@@ -3319,7 +3761,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       tab.colForm = { ...tab.colForm, name: String(values.cname || '').trim(), type: String(values.ctype || '').trim(), def: String(values.cdef ?? ''), nullable: values.cnull === true || values.cnull === 'true' };
       const stmts = alterColumnSql(engine, tableRef(engine, tab.table), old, tab.colForm, old ? columnLine(d.create, old.name) : '');
       if (stmts.length) {
-        if (old) await backupFirst(ws, tab.node, `before changing ${old.name} of ${tab.table.name}`, [tab.table.name]);
+        if (old) await backupFirst(ws, tab.node, `before changing ${old.name} of ${tab.table.name}`, [tableKey(e, tab.table)]);
         if (engine === 'postgres') await runTogether(e, stmts.map((sql) => ({ sql, params: [] })));
         else for (const sql of stmts) await q(e, sql);
       }
@@ -3337,7 +3779,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const c = (tab.desc || (tab.desc = await describe(e, tab.table))).columns[Number(arg)];
       if (!c) return true;
       if (tab.desc.columns.length < 2) throw new Error('A table keeps one column at least: delete the table instead');
-      await backupFirst(ws, tab.node, `before removing ${c.name} of ${tab.table.name}`, [tab.table.name]);
+      await backupFirst(ws, tab.node, `before removing ${c.name} of ${tab.table.name}`, [tableKey(e, tab.table)]);
       await q(e, `ALTER TABLE ${tableRef(engine, tab.table)} DROP COLUMN ${qi(engine, c.name)}`);
       say('ok', `Removed the column ${c.name}.`);
       reloadAll();
@@ -3438,7 +3880,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       if (typeof values.skipKnown === 'boolean') tab.skipKnown = values.skipKnown;
       if (engine === 'postgres' && tab.skipKnown !== false && !serverOf(n.entry).atLeast(9, 5)) throw new Error('Leaving out rows already there needs PostgreSQL 9.5 or later: untick it, or import into an empty table');
       const stmts = csvInserts(engine, tableRef(engine, tab.table), c.rows, tab.map, tab.nullable || {}, tab.skipKnown !== false);
-      await backupFirst(ws, tab.node, `before importing ${c.name}`, [tab.table.name]);
+      await backupFirst(ws, tab.node, `before importing ${c.name}`, [tableKey(n.entry, tab.table)]);
       const BATCH = 500;
       let added = 0;
       let done = 0;
@@ -3466,6 +3908,14 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       writable(n);
       const stmts = undoStatements(engineOf(n.entry), ch);
       if (!stmts.length) throw new Error('This change cannot be undone here');
+      // Not over what someone changed since: the row must read as it did once saved.
+      if (ch.after && (ch.kind === 'update' || ch.kind === 'insert')) {
+        const cols = Object.keys(ch.after);
+        const now = await rowNow(n.entry, ch.ref, ch.key, cols);
+        if (!now.found) throw new Error('That row is not there anymore: nothing was changed');
+        const moved = cols.filter((c) => whole(ch.after[c]) && whole(now.values[c]) && JSON.stringify(now.values[c]) !== JSON.stringify(ch.after[c]));
+        if (moved.length) throw new Error(`${moved.join(', ')} changed since it was saved (${moved.map((c) => `now ${cellText(now.values[c]).text.slice(0, 40)}`).join('; ')}), and an undo would overwrite that: nothing was changed. Change it by hand if the old value is still wanted.`);
+      }
       const res = await runTogether(n.entry, stmts);
       ch.undone = true;
       for (const t of ws.tabs) if (t.kind === 'table' && t.node === ch.node && t.table.name === ch.table) t.loads += 1;
@@ -3522,6 +3972,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const [src, dst] = verb === 'copy-to' ? [here, there] : [there, here];
       writable(dst);
       if (src.entry.id === dst.entry.id && engineOf(src.entry) !== 'mysql') throw new Error('These are schemas of one PostgreSQL database: copy between them with SQL');
+      await notTheSame(src, dst);
       await backupFirst(ws, dst.key, `before copying ${src.label} into it`);
       const a = await placeHandle(src);
       let b = null;
@@ -3548,7 +3999,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const e = nodeOf(ws, tab.node).entry;
       const at = arg.lastIndexOf('@');
       const [user, host] = [arg.slice(0, at), arg.slice(at + 1)];
-      if (engineOf(e) === 'mysql') tab.grants = rowsOf(await q(e, 'SHOW GRANTS FOR ?@?', [user, host])).map((r) => String(r[0])).join('\n');
+      if (engineOf(e) === 'mysql') tab.grants = rowsOf(await q(e, `SHOW GRANTS FOR ${await mysqlQuoted(e, user)}@${await mysqlQuoted(e, host)}`)).map((r) => String(r[0])).join('\n');
       else {
         const rows = rowsOf(await q(e, "SELECT table_schema || '.' || table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE grantee = ? GROUP BY 1 ORDER BY 1", [user], 500));
         tab.grants = rows.length ? rows.map((r) => `${r[0]}: ${r[1]}`).join('\n') : `${user} has no rights on tables.`;
@@ -3563,7 +4014,7 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
       const at = arg.lastIndexOf('@');
       const [user, host] = [arg.slice(0, at), arg.slice(at + 1)];
       if (user === n.entry.user) throw new Error('That is the user FilePilot signs in with');
-      if (engineOf(n.entry) === 'mysql') await q(n.entry, 'DROP USER ?@?', [user, host]);
+      if (engineOf(n.entry) === 'mysql') await q(n.entry, `DROP USER ${await mysqlQuoted(n.entry, user)}@${await mysqlQuoted(n.entry, host)}`);
       else await q(n.entry, `DROP ROLE ${qi('postgres', user)}`);
       tab.grants = null;
       say('ok', `Removed the user ${user}.`);
@@ -3583,12 +4034,13 @@ async function moreActions(ws, tab, verb, arg, values, { say, curNode, list }) {
         const host = String(values.uhost || 'localhost').trim();
         if (!/^[A-Za-z0-9_.%:-]+$/.test(host)) throw new Error('“From” is a host name, an address or % (anywhere)');
         if (!n.where) throw new Error('Choose a database on the left first');
-        await q(e, 'CREATE USER ?@? IDENTIFIED BY ?', [name, host, pw]);
+        const account = `${await mysqlQuoted(e, name)}@${await mysqlQuoted(e, host)}`;
+        await q(e, `CREATE USER ${account} IDENTIFIED BY ${await mysqlQuoted(e, pw)}`);
         try {
-          await q(e, `GRANT ${read ? 'SELECT, SHOW VIEW' : 'ALL PRIVILEGES'} ON ${qi('mysql', n.where)}.* TO ?@?`, [name, host]);
+          await q(e, `GRANT ${read ? 'SELECT, SHOW VIEW' : 'ALL PRIVILEGES'} ON ${qi('mysql', n.where)}.* TO ${account}`);
         } catch (err) {
           // No user left behind without the rights it was made for.
-          await q(e, 'DROP USER ?@?', [name, host]).catch(() => {});
+          await q(e, `DROP USER ${account}`).catch(() => {});
           throw new Error(`The user could not be given its rights, so it was not kept: ${(err && err.message) || err}`);
         }
       } else {
@@ -3775,8 +4227,15 @@ COMMIT;`,
       return;
     }
     case 'plugins-on': {
-      const kept = await opt('_filepilot_active_plugins');
+      let kept = await opt('_filepilot_active_plugins');
       if (!kept) throw new Error('FilePilot has no list of plugins to turn back on');
+      // Plugins turned on since (in WordPress) stay on as well.
+      const a = unserialize(String(kept));
+      const b = unserialize(String((await opt('active_plugins')) || 'a:0:{}'));
+      if (a && b && a.t === 'a' && b.t === 'a' && [...a.items, ...b.items].every(([, v]) => v.t === 's')) {
+        const names = [...new Set([...a.items, ...b.items].map(([, v]) => v.v))];
+        kept = serialize({ t: 'a', items: names.map((v, i) => [{ t: 'i', v: String(i) }, { t: 's', v }]) });
+      }
       await runTogether(e, [
         { sql: `UPDATE ${options} SET option_value = ? WHERE option_name = 'active_plugins'`, params: [String(kept)] },
         { sql: `DELETE FROM ${options} WHERE option_name = '_filepilot_active_plugins'`, params: [] },
@@ -4050,6 +4509,7 @@ FilePilotAPI.registerPanel('databases', {
       } else if (verb === 'save-entry') {
         const e = (await entries()).find((x) => x.id === editing);
         if (!e) throw new Error('That database is not saved anymore');
+        noTransactionOn(e);
         const f = readForm(values);
         if (!f.via && !f.host) throw new Error('Give the address of the database server, or reach it through a saved server');
         Object.assign(e, f, { name: f.name || e.name });
@@ -4088,6 +4548,7 @@ FilePilotAPI.registerPanel('databases', {
       } else if (verb === 'forget') {
         const e = (await entries()).find((x) => x.id === arg);
         if (e) {
+          noTransactionOn(e);
           await removeEntry(e.id);
           if (e.engine === 'sqlite') await FilePilotAPI.db.forgetFile({ connection: e.connection || null, path: e.file }).catch(() => {});
         }
@@ -4171,6 +4632,16 @@ FilePilotAPI.registerCommand('open-sqlite', async (ctx) => {
 
 // ── Workflow steps ────────────────────────────────────────────────────────
 
+/**
+ * Before a workflow step changes a database: not while an SQL tab holds a transaction on it, and a production
+ * server only when the workflow may change those (FilePilot 0.9.1+ tells steps; FilePilot checks imports itself).
+ */
+async function stepMayChange(ctx, n) {
+  noTransactionOn(n.entry);
+  const o = await connect(n.entry);
+  if (ctx && ctx.mayChangeProduction === false && o.info && o.info.production) throw new Error(`${n.label} is on a production server: this workflow may not change production servers (turn that on in its settings)`);
+}
+
 /** A step's database: by its name in Database explorer, and (MySQL) which database on that server. */
 async function stepNode(name, which) {
   const e = await entryByName(name);
@@ -4182,6 +4653,7 @@ FilePilotAPI.registerStep('restore', async (params, ctx) => {
   const file = params.file && params.file.path;
   if (!file) throw new Error('Choose the .sql or .sql.gz file to run');
   if (params.file.server) throw new Error('Choose a file on this computer (an earlier step can download it)');
+  await stepMayChange(ctx, n);
   const o = await connect(n.entry);
   if (engineOf(n.entry) === 'mysql' && n.where) await q(n.entry, `USE ${qi('mysql', n.where)}`);
   const r = await ctx.importDatabase(o.handle, { from: file, keepGoing: params.keepGoing === true, backupName: snapName(n) });
@@ -4195,6 +4667,8 @@ FilePilotAPI.registerStep('copy', async (params, ctx) => {
   const dst = await stepNode(params.to, params.toWhich);
   if (src.key === dst.key) throw new Error('Copy into another database');
   if (src.entry.id === dst.entry.id && engineOf(src.entry) === 'postgres') throw new Error('These are schemas of one PostgreSQL database: copy between them with SQL');
+  await notTheSame(src, dst);
+  await stepMayChange(ctx, dst);
   const only = String(params.tables || '').split(',').map((x) => x.trim()).filter(Boolean);
   const a = await placeHandle(src);
   let b = null;
@@ -4213,6 +4687,7 @@ FilePilotAPI.registerStep('replace', async (params, ctx) => {
   if (!find) throw new Error('Write what to find');
   const list = await tables(n.entry, n.where || undefined);
   const prefix = params.onlyWordPress === false ? '' : n.entry.prefix || wpPrefixOf(list) || '';
+  await stepMayChange(ctx, n);
   await snapshotNode(n, `before replacing ${find.slice(0, 30)}`);
   let total = 0;
   for (const [a, b] of [[find, String(params.repl ?? '')], ...(find.includes('/') ? [[find.replace(/\//g, '\\/'), String(params.repl ?? '').replace(/\//g, '\\/')]] : [])]) total += (await findReplace(n.entry, n.where, list, { find: a, repl: b, prefix }, false)).total;
@@ -4223,6 +4698,7 @@ FilePilotAPI.registerStep('replace', async (params, ctx) => {
 FilePilotAPI.registerStep('staging', async (params, ctx) => {
   const src = await stepNode(params.from, params.fromWhich);
   const dst = await stepNode(params.to, params.toWhich);
+  await stepMayChange(ctx, dst);
   const a = await placeHandle(src);
   let b = null;
   try {
@@ -4260,6 +4736,7 @@ FilePilotAPI.registerStep('query', async (params, ctx) => {
   const e = await entryByName(params.database);
   const sql = String(params.sql || '').trim();
   if (!sql) throw new Error('Write the SQL to run');
+  if (changesData(sql, engineOf(e))) await stepMayChange(ctx, { entry: e, label: e.name });
   const results = await q(e, sql, null, 100);
   const last = results[results.length - 1] || { columns: [], rows: [], rowsAffected: 0, rowCount: 0 };
   const rows = last.columns.length ? last.rowCount : results.reduce((n, r) => n + (r.rowsAffected || 0), 0);
@@ -4283,4 +4760,4 @@ FilePilotAPI.registerStep('export', async (params, ctx) => {
 });
 
 if (typeof module !== 'undefined')
-  module.exports = { esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, groupInserts, columnLine, keptAttributes, serverOf, guardProduction, addressPairs, layoutDiagram, linkPath, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };
+  module.exports = { sqlCode, splitSql, transactionAfter, esc, qi, tableRef, splitHost, phpString, parseWpConfig, parseEnv, parseDbUrl, parseJoomla, parseSiteConfig, isLocalHost, unserialize, serialize, replaceIn, likeAnywhere, cellText, size, changesData, isTextType, fileName, searchWhere, keyWhere, groupInserts, columnLine, keptAttributes, serverOf, guardProduction, addressPairs, layoutDiagram, linkPath, enumOptions, wpLinks, wpPrefixOf, formatSql, statementsOf, onlyRowChanges, withoutWhere, countFor, changedTable, matchColumns, schemaDiff, undoStatements, columnDef, defaultLiteral, alterColumnSql, createTableSql, csvInserts, changeStatements };
