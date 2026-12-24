@@ -44,17 +44,18 @@
       "id": "com.filepilot.docker",
       "name": "Containers for Docker",
       "version": "1.0.0",
-      "description": "The Docker containers of the server you are on, beside its files: start, stop, restart, their logs and details, a shell in one (FilePilot's SSH terminal), their data folders in the file pane; Compose projects to start, update and stop; images, volumes, networks, disk use and clean-up. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker and the Docker logo are trademarks or registered trademarks of Docker, Inc. in the United States and/or other countries; this plugin is not made or endorsed by Docker, Inc.",
+      "description": "The Docker containers of the server you are on, beside its files: what needs a look and why; CPU, memory and disk as they change; each container's log (followed), details, environment, processes and health checks; its files in FilePilot's own file pane, to browse and edit (FilePilot 0.9.1 and later); start, stop, restart, a shell in one (FilePilot's SSH terminal); Compose projects with their compose.yaml to edit, check (what applying it changes) and apply; images, volumes, networks, disk use and clean-up; run a new container. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker and the Docker logo are trademarks or registered trademarks of Docker, Inc. in the United States and/or other countries; this plugin is not made or endorsed by Docker, Inc.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/docker-v1.0.0/com.filepilot.docker-1.0.0.zip",
-      "sha256": "538e9601d4feb992214a63f9698aee8b150b9e4be0d388164d8dcc2d2a85931c",
+      "sha256": "b96c66ed61f1547dfe630de0857003af9b52247a1d8ab8688a337ecede94f14d",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [
         "ssh"
       ],
       "adds": [
+        "Add Docker container connections",
         "Workflow step “Docker: restart a container”",
         "Workflow step “Docker Compose: update a project”",
         "Workflow step “Docker: run a command in a container”",

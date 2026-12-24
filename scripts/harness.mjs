@@ -85,7 +85,7 @@ export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http
   const registered = { steps: new Map(), commands: new Map(), previews: new Map(), panels: new Map(), folderViews: new Map(), settings: new Map(), protocol: null, check: null, onUpload: null };
   // Settings listed in manifest.json come first; the code may add more.
   for (const st of manifest.settings || []) if (st?.key) registered.settings.set(st.key, st);
-  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [], snapshots: {}, restored: [], copies: [] }, code: {} };
+  const record = { logs: [], notifications: [], requests: [], commands: [], written: {}, settings: { ...settings }, secrets: { ...secrets }, websites: [], launches: [], route: null, reconnects: [], background: {}, git: [], diffs: [], tabs: [], terminals: [], folders: [], connections: [], grids: {}, db: { opened: [], queries: [], exports: [], dumps: [], imports: [], closed: [], savedBack: [], snapshots: {}, restored: [], copies: [] }, code: {} };
   const store = new Map(Object.entries(files).map(([p, d]) => [norm(p), typeof d === 'string' ? new TextEncoder().encode(d) : d]));
   const need = (p, what) => {
     if (!permissions.has(p)) throw new Error(`${manifest.name} has no permission to ${what} (it needs "${p}" in manifest.json)`);
@@ -616,6 +616,14 @@ const FilePilotAPI = Object.freeze({
         if (!c.trim() || /[\r\n]/.test(c)) throw new Error('terminal(): give one command line');
         record.terminals.push({ server: sshServer, command: c, title: options.title ?? manifest.name });
       },
+      /** FilePilot 0.9.1: the plugin's connection type in a file tab, through this server. */
+      openConnection: async (options = {}) => {
+        need('ssh', 'work on servers');
+        if (run.step) throw new Error(`${manifest.name} can only open a connection while you are there`);
+        if (!manifest.protocol) throw new Error(`${manifest.name} has no connection type (manifest "protocol")`);
+        if (!sshServer) throw new Error(`${manifest.name} has no server here to open a connection through`);
+        record.connections.push({ server: sshServer, ...JSON.parse(JSON.stringify(options)) });
+      },
       openFolder: async (path) => {
         need('ssh', 'work on servers');
         if (run.step) throw new Error(`${manifest.name} can only open a folder while you are there`);
@@ -860,23 +868,39 @@ const FilePilotAPI = Object.freeze({
      */
     async connect(config = {}) {
       if (!registered.protocol) throw new Error('This plugin has not registered a connection type');
-      const h = registered.protocol.handler;
-      const need = (name) => {
+      const handler = registered.protocol.handler;
+      const cfg = { host: '', port: null, username: null, credential_id: null, options: {}, ...config };
+      // FilePilot 0.9.1: open(config, conn) gives one object per connection; conn.ssh runs on the server it goes through.
+      const opened = typeof handler.open === 'function';
+      const h = opened
+        ? await handler.open(cfg, {
+            ssh: async (command) => {
+              need('ssh', 'run SSH commands');
+              record.commands.push(String(command));
+              return ssh ? ssh(String(command)) : '';
+            },
+          })
+        : handler;
+      if (!h || typeof h !== 'object') throw new Error('open() must return the connection (an object with listDir, readFile…)');
+      const need2 = (name) => {
         if (typeof h[name] !== 'function') throw new Error(`The plugin does not support ${name}`);
         return h[name].bind(h);
       };
-      const r = (await need('connect')({ host: '', port: null, username: null, credential_id: null, options: {}, ...config })) || {};
-      return {
+      const r = opened ? h : (await need2('connect')(cfg)) || {};
+      const self = {
         capabilities: { ...(r.capabilities ?? {}) },
+        banner: opened && h.banner ? JSON.parse(JSON.stringify(h.banner)) : null,
+        /** A button of the banner (onAction), as FilePilot presses it. */
+        action: async (id) => need2('onAction')(String(id)),
         async list(path) {
-          const entries = await need('listDir')(path);
+          const entries = await need2('listDir')(path);
           if (!Array.isArray(entries)) throw new Error('listDir must return a list of entries');
           return Array.from(entries, (e, i) => checkEntry(e, `listDir('${path}')[${i}]`));
         },
-        stat: async (path) => checkEntry(await need('stat')(path), `stat('${path}')`),
+        stat: async (path) => checkEntry(await need2('stat')(path), `stat('${path}')`),
         /** The whole file (from `offset`), through onChunk and onEnd. */
         async read(path, offset = 0) {
-          const read = need('readFile');
+          const read = need2('readFile');
           const chunks = [];
           await new Promise((resolve, reject) => {
             let done = false;
@@ -914,19 +938,22 @@ const FilePilotAPI = Object.freeze({
         /** Upload `data` in chunks of `chunkSize` bytes. */
         async write(path, data, { offset = 0, chunkSize = 64 * 1024 } = {}) {
           const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-          const session = await need('writeFileStart')(path, offset, bytes.length);
+          const session = await need2('writeFileStart')(path, offset, bytes.length);
           if (!session || typeof session.writeChunk !== 'function') throw new Error('writeFileStart must return { writeChunk, writeEnd }');
           for (let i = 0; i < bytes.length; i += chunkSize) await session.writeChunk(bytes.slice(i, i + chunkSize));
           if (typeof session.writeEnd === 'function') await session.writeEnd();
         },
-        mkdir: (path, recursive = false) => need('mkdir')(path, recursive),
-        rmdir: (path, recursive = false) => need('rmdir')(path, recursive),
-        delete: (path) => need('deleteFile')(path),
-        rename: (from, to) => need('rename')(from, to),
+        mkdir: (path, recursive = false) => need2('mkdir')(path, recursive),
+        rmdir: (path, recursive = false) => need2('rmdir')(path, recursive),
+        delete: (path) => need2('deleteFile')(path),
+        rename: (from, to) => need2('rename')(from, to),
         disconnect: async () => {
-          if (typeof h.disconnect === 'function') await h.disconnect();
+          if (opened) {
+            if (typeof h.close === 'function') await h.close();
+          } else if (typeof h.disconnect === 'function') await h.disconnect();
         },
       };
+      return self;
     },
 
     /** The HTML a preview shows for a file. */

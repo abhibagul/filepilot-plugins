@@ -2,7 +2,7 @@
   "id": "com.filepilot.docker",
   "name": "Containers for Docker",
   "version": "1.0.0",
-  "description": "The Docker containers of the server you are on, beside its files: start, stop, restart, their logs and details, a shell in one (FilePilot's SSH terminal), their data folders in the file pane; Compose projects to start, update and stop; images, volumes, networks, disk use and clean-up. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker and the Docker logo are trademarks or registered trademarks of Docker, Inc. in the United States and/or other countries; this plugin is not made or endorsed by Docker, Inc.",
+  "description": "The Docker containers of the server you are on, beside its files: what needs a look and why; CPU, memory and disk as they change; each container's log (followed), details, environment, processes and health checks; its files in FilePilot's own file pane, to browse and edit (FilePilot 0.9.1 and later); start, stop, restart, a shell in one (FilePilot's SSH terminal); Compose projects with their compose.yaml to edit, check (what applying it changes) and apply; images, volumes, networks, disk use and clean-up; run a new container. Workflow blocks restart, update a Compose project, run a command in a container and clean up. Docker and the Docker logo are trademarks or registered trademarks of Docker, Inc. in the United States and/or other countries; this plugin is not made or endorsed by Docker, Inc.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
   "icon": "icon.png",
@@ -10,6 +10,10 @@
   "permissions": [
     "ssh"
   ],
+  "protocol": {
+    "scheme": "docker-container",
+    "name": "Docker container"
+  },
   "panels": [
     {
       "id": "containers",
