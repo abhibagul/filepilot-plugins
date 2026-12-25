@@ -1,0 +1,459 @@
+{
+  "id": "com.filepilot.mongodb",
+  "name": "MongoDB explorer",
+  "version": "1.0.0",
+  "description": "MongoDB in FilePilot, drawn the way MongoDB's own tools draw it: Atlas or your own server, directly or through a saved SSH connection. Browse documents as a list, JSON or a spreadsheet; edit them in place with their types; insert, clone, delete and update many; build aggregation pipelines and see each stage's output; schema, indexes (with usage) and validation rules; export, import, back up, restore and copy. Every change is backed up first. Workflow blocks back up, restore, export, import, copy, run commands and check. MongoDB and the leaf logo are trademarks of MongoDB, Inc.; this plugin is not made or endorsed by MongoDB.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/mongodb",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "min_app_version": "0.9.1",
+  "tags": [
+    "database",
+    "mongodb",
+    "atlas",
+    "nosql"
+  ],
+  "permissions": [
+    "database",
+    "files:read",
+    "files:write"
+  ],
+  "permission_reasons": {
+    "database": "To open your MongoDB deployments: documents, pipelines, indexes, backups and imports.",
+    "files:read": "To restore backups and import the JSON and CSV files you pick, and read a site's .env you right-click.",
+    "files:write": "To save exports and backups where you choose."
+  },
+  "panels": [
+    {
+      "id": "mongodb",
+      "title": "MongoDB",
+      "icon": "Database",
+      "server": true,
+      "shortcut": "Ctrl+Alt+M"
+    },
+    {
+      "id": "explorer",
+      "title": "MongoDB",
+      "icon": "Database",
+      "tabOnly": true
+    }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open-site-mongo",
+        "title": "Open this site's MongoDB",
+        "icon": "Database",
+        "files": ".env, .env.local, .env.production, .env.development",
+        "count": 1,
+        "where": [
+          "file-menu",
+          "palette"
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "id": "backup",
+        "title": "MongoDB: back up",
+        "description": "Writes a database (or some collections) to a .mongo.gz file in a folder on this computer: documents with every type, indexes, validation rules and views.",
+        "group": "Server",
+        "icon": "Archive",
+        "summary": "Back up {database} of {connection}",
+        "changes": false,
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "shop",
+            "required": true
+          },
+          {
+            "key": "collections",
+            "label": "Only these collections",
+            "type": "text",
+            "placeholder": "Empty: all; or orders, customers"
+          },
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder",
+            "help": "A folder on this computer"
+          },
+          {
+            "key": "name",
+            "label": "File name",
+            "type": "text",
+            "default": "{database}-{date}.mongo.gz",
+            "help": "{database}, {date} and {time} are filled in"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoBackupFile",
+            "label": "The backup file (MongoDB: back up)"
+          },
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      },
+      {
+        "id": "restore",
+        "title": "MongoDB: restore a backup",
+        "description": "Puts a .mongo.gz backup back into a database: its collections are made again as they were. FilePilot backs the database up first.",
+        "group": "Server",
+        "icon": "History",
+        "summary": "Restore into {database} of {connection}",
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "shop",
+            "required": true
+          },
+          {
+            "key": "file",
+            "label": "Backup",
+            "type": "location",
+            "pick": "file",
+            "help": "A .mongo.gz file on this computer, e.g. {mongoBackupFile}"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      },
+      {
+        "id": "export",
+        "title": "MongoDB: export a query",
+        "description": "Saves the documents a filter finds as JSON, JSON lines or CSV in a folder on this computer, e.g. yesterday's orders for a report.",
+        "group": "Server",
+        "icon": "FileOutput",
+        "summary": "Export {collection} of {connection}",
+        "changes": false,
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "shop",
+            "required": true
+          },
+          {
+            "key": "collection",
+            "label": "Collection",
+            "type": "text",
+            "placeholder": "orders",
+            "required": true
+          },
+          {
+            "key": "filter",
+            "label": "Filter",
+            "type": "textarea",
+            "placeholder": "{ status: 'pending' }",
+            "help": "mongosh syntax; empty: every document"
+          },
+          {
+            "key": "format",
+            "label": "As",
+            "type": "select",
+            "default": "json",
+            "options": [
+              {
+                "value": "json",
+                "label": "JSON"
+              },
+              {
+                "value": "jsonl",
+                "label": "JSON lines"
+              },
+              {
+                "value": "csv",
+                "label": "CSV"
+              }
+            ]
+          },
+          {
+            "key": "folder",
+            "label": "Folder",
+            "type": "location",
+            "pick": "folder",
+            "help": "A folder on this computer"
+          },
+          {
+            "key": "name",
+            "label": "File name",
+            "type": "text",
+            "default": "{collection}-{date}.json"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoExportFile",
+            "label": "The exported file (MongoDB: export a query)"
+          },
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      },
+      {
+        "id": "import",
+        "title": "MongoDB: import a file",
+        "description": "Adds the documents of a JSON, JSON lines or CSV file to a collection (or replaces those with the same _id). FilePilot backs the collection up first.",
+        "group": "Server",
+        "icon": "Upload",
+        "summary": "Import into {collection} of {connection}",
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "shop",
+            "required": true
+          },
+          {
+            "key": "collection",
+            "label": "Collection",
+            "type": "text",
+            "placeholder": "orders",
+            "required": true
+          },
+          {
+            "key": "file",
+            "label": "File",
+            "type": "location",
+            "pick": "file",
+            "help": "A .json, .jsonl or .csv file on this computer"
+          },
+          {
+            "key": "mode",
+            "label": "Documents with an _id already there",
+            "type": "select",
+            "default": "insert",
+            "options": [
+              {
+                "value": "insert",
+                "label": "Fail (insert only)"
+              },
+              {
+                "value": "upsert",
+                "label": "Replace them"
+              }
+            ]
+          },
+          {
+            "key": "dropFirst",
+            "label": "Empty the collection first",
+            "type": "toggle",
+            "default": false
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      },
+      {
+        "id": "copy",
+        "title": "MongoDB: copy into another",
+        "description": "Copies a database's collections (documents, indexes, views) into another database, on the same connection or another, e.g. live into staging. The one copied into is backed up first.",
+        "group": "Server",
+        "icon": "Copy",
+        "summary": "Copy {fromDatabase} into {toDatabase}",
+        "fields": [
+          {
+            "key": "from",
+            "label": "From connection",
+            "type": "text",
+            "required": true,
+            "placeholder": "Its name in MongoDB explorer"
+          },
+          {
+            "key": "fromDatabase",
+            "label": "From database",
+            "type": "text",
+            "required": true,
+            "placeholder": "shop"
+          },
+          {
+            "key": "to",
+            "label": "Into connection",
+            "type": "text",
+            "required": true,
+            "placeholder": "Its name in MongoDB explorer"
+          },
+          {
+            "key": "toDatabase",
+            "label": "Into database",
+            "type": "text",
+            "placeholder": "Empty: the same name"
+          },
+          {
+            "key": "collections",
+            "label": "Only these collections",
+            "type": "text",
+            "placeholder": "Empty: all"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      },
+      {
+        "id": "command",
+        "title": "MongoDB: run a command",
+        "description": "Runs a database command, e.g. { compact: 'orders' } or { dbStats: 1 }, and logs its answer.",
+        "group": "Server",
+        "icon": "SquareTerminal",
+        "summary": "Run a command on {connection}",
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "admin"
+          },
+          {
+            "key": "command",
+            "label": "Command",
+            "type": "textarea",
+            "placeholder": "{ dbStats: 1 }",
+            "required": true
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoResult",
+            "label": "The command's answer (MongoDB: run a command)"
+          }
+        ]
+      },
+      {
+        "id": "check",
+        "title": "MongoDB: check (stop if…)",
+        "description": "Counts the documents a filter finds and stops the workflow when there are too many, too few, any or none, e.g. orders pending for more than an hour.",
+        "group": "Server",
+        "icon": "OctagonX",
+        "summary": "Check {collection} of {connection}",
+        "changes": false,
+        "fields": [
+          {
+            "key": "connection",
+            "label": "Connection",
+            "type": "text",
+            "placeholder": "Its name in MongoDB explorer",
+            "required": true
+          },
+          {
+            "key": "database",
+            "label": "Database",
+            "type": "text",
+            "placeholder": "shop",
+            "required": true
+          },
+          {
+            "key": "collection",
+            "label": "Collection",
+            "type": "text",
+            "placeholder": "orders",
+            "required": true
+          },
+          {
+            "key": "filter",
+            "label": "Filter",
+            "type": "textarea",
+            "placeholder": "{ status: 'pending' }",
+            "help": "mongosh syntax; empty: every document"
+          },
+          {
+            "key": "when",
+            "label": "Stop when",
+            "type": "select",
+            "default": "any",
+            "options": [
+              {
+                "value": "any",
+                "label": "Any document matches"
+              },
+              {
+                "value": "none",
+                "label": "No document matches"
+              },
+              {
+                "value": "more",
+                "label": "More than…"
+              },
+              {
+                "value": "fewer",
+                "label": "Fewer than…"
+              }
+            ]
+          },
+          {
+            "key": "number",
+            "label": "How many",
+            "type": "text",
+            "placeholder": "50"
+          }
+        ],
+        "outputs": [
+          {
+            "key": "mongoCount",
+            "label": "Documents (from the last MongoDB step)"
+          }
+        ]
+      }
+    ]
+  }
+}
