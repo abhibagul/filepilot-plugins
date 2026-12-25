@@ -2478,7 +2478,8 @@ function readForm(values, prev) {
     color: String(values.color || ''),
     production: values.production === true,
     readOnly: values.readOnly === true,
-    password: typeof values.password === 'string' ? values.password : '',
+    // The box is drawn empty again after Test: an empty one keeps what was typed (in memory only, never in the page).
+    password: typeof values.password === 'string' && values.password !== '' ? values.password : (prev && prev.password) || '',
   };
 }
 
@@ -2503,7 +2504,7 @@ async function drawForm() {
         : `<div class="fp-row"><div class="fp-field" style="flex:1 1 140px"><label>Host</label><input name="host" value="${esc(x.host || '')}" placeholder="${x.via ? '127.0.0.1' : 'db.example.com'}"></div><div class="fp-field" style="flex:0 0 80px"><label>Port</label><input name="port" value="${esc(x.port || '')}" placeholder="27017"></div></div>
           <div class="fp-field"><label>User</label><input name="user" value="${esc(x.user || '')}" autocomplete="off"></div>`
     }
-    <div class="fp-field"><label>Password</label><input type="password" name="password" value="" placeholder="${x.hasPassword ? 'Unchanged' : how === 'uri' ? 'Or in the connection string' : ''}" autocomplete="new-password"></div>
+    <div class="fp-field"><label>Password</label><input type="password" name="password" value="" placeholder="${x.password ? 'As typed (type again to change)' : x.hasPassword ? 'Unchanged' : how === 'uri' ? 'Or in the connection string' : ''}" autocomplete="new-password"></div>
     <details><summary>Advanced</summary><div class="fp-stack" style="padding-top:8px">
       <div class="fp-field"><label>Reach it</label><select name="via"><option value="">Directly from this computer</option>${servers.map((s) => `<option value="${esc(s.id)}" ${s.id === x.via ? 'selected' : ''}>Through ${esc(s.name)} (SSH)${s.production ? ' · production' : ''}</option>`).join('')}</select><div class="fp-hint">Through a server: for a MongoDB that listens only there (127.0.0.1). Atlas is reached directly.</div></div>
       <div class="fp-field"><label>Authentication database</label><input name="authSource" value="${esc(x.authSource || '')}" placeholder="admin"></div>

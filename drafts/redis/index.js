@@ -1264,7 +1264,7 @@ FilePilotAPI.registerPanel('redis', {
         <div class="fp-field"><label>Reach it</label><select name="via"><option value="">Directly from this computer</option>${srv.map((s) => `<option value="${esc(s.id)}" ${s.id === x.via ? 'selected' : ''}>Through ${esc(s.name)} (SSH)${s.production ? ' · production' : ''}</option>`).join('')}</select><div class="fp-hint">Through a server: for a Redis that listens only there (127.0.0.1).</div></div>
         <div class="fp-row"><div class="fp-field" style="flex:1 1 140px"><label>Host</label><input name="host" value="${esc(x.host || '')}" placeholder="${x.via ? '127.0.0.1' : 'cache.example.com'}"></div><div class="fp-field" style="flex:0 0 80px"><label>Port</label><input name="port" value="${esc(x.port || '')}" placeholder="6379"></div></div>
         <div class="fp-field"><label>User</label><input name="user" value="${esc(x.user || '')}" placeholder="Empty: default" autocomplete="off"></div>
-        <div class="fp-field"><label>Password</label><input type="password" name="password" value="" placeholder="${x.hasPassword ? 'Unchanged' : ''}" autocomplete="new-password"></div>
+        <div class="fp-field"><label>Password</label><input type="password" name="password" value="" placeholder="${form.password ? 'As typed (type again to change)' : x.hasPassword ? 'Unchanged' : ''}" autocomplete="new-password"></div>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="tls" ${x.tls ? 'checked' : ''}> TLS</label>
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="insecureTls" ${x.insecureTls ? 'checked' : ''}> TLS without checking the certificate</label>
         <div class="fp-field"><label>Name</label><input name="label" value="${esc(x.name || '')}" placeholder="cache"></div>
@@ -1292,7 +1292,9 @@ FilePilotAPI.registerPanel('redis', {
       else if (verb === 'form-test') {
         form.draft = readForm(values, form.draft);
         const probe = { ...form.draft, id: `test-${Date.now()}`, hasPassword: false };
-        const pw = String(values.password || '');
+        // The box is drawn empty again after Test: what was typed is kept (in memory only) for Save.
+        if (String(values.password || '')) form.password = String(values.password);
+        const pw = String(form.password || '');
         if (pw) {
           await FilePilotAPI.saveSecret(`pw-${probe.id}`, pw);
           probe.hasPassword = true;
@@ -1313,7 +1315,7 @@ FilePilotAPI.registerPanel('redis', {
         if (!f.name) f.name = f.host || 'Redis';
         if (form.id) f.id = form.id;
         delete f.test;
-        const e = await addConnection(f, String(values.password || ''));
+        const e = await addConnection(f, String(values.password || form.password || ''));
         form = null;
         await close(e.id);
         await ctx.openTab('browser', { title: e.name, state: { conn: e.id } });

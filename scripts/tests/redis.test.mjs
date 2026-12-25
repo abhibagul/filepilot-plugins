@@ -336,6 +336,15 @@ test('a new connection: tested, saved with its password in the keychain, opened 
     assert.equal(p.record.secrets[`pw-${list[0].id}`], 'pw');
     assert.deepEqual(p.record.tabs.at(-1), { panelId: 'browser', title: 'cache', state: { conn: list[0].id }, folder: null });
     assert.match(words(await p.renderPanel('redis')), /Saved connections cache cache\.example\.com:6380/);
+    // Typed, tested, then saved with the box empty (FilePilot draws it empty again after Test): kept.
+    await p.panelAction('redis', 'add', {}, {});
+    html = (await p.panelAction('redis', 'form-test', { ...form, label: 'second', password: 'pw' }, {})).html;
+    assert.match(html, /name="password" value="" placeholder="As typed/);
+    await p.panelAction('redis', 'form-save', { ...form, label: 'second', password: '' }, {});
+    const second = JSON.parse(p.record.settings.connections).find((x) => x.name === 'second');
+    assert.equal(p.record.secrets[`pw-${second.id}`], 'pw');
+    assert.match(words(await p.renderPanel('browser', place(second.id))), /second/);
+    assert.doesNotMatch(words(await p.renderPanel('browser', place(second.id))), /Could not reach/);
     assert.ok(p.record.net.some((s) => s.host === 'cache.example.com' && s.port === 6380 && !s.tls));
   } finally {
     net.closeAll();

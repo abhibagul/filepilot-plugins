@@ -319,6 +319,21 @@ test('the side panel: a new connection from an Atlas string (its password to the
   assert.match(words(await p.renderPanel('mongodb')), /Atlas \(mongodb\+srv:\/\/\) is reached directly/);
 });
 
+test('a password typed, then Test, then Save: kept, though the box is drawn empty again after Test', async () => {
+  const { p, mongo } = await setup({ conns: [] });
+  await p.panelAction('mongodb', 'add', {}, {});
+  const values = { how: 'host', host: 'db.example.com', port: '27017', user: 'app', authSource: 'admin', label: 'shop db', tls: '', color: '', production: false, readOnly: false, password: 's3cret' };
+  const tested = (await p.panelAction('mongodb', 'form-test', values, {})).html;
+  assert.equal(mongo.lastSpec.password, 's3cret');
+  // As FilePilot draws it again: the box empty (the password is never put in the page), saying it is kept.
+  assert.match(tested, /name="password" value="" placeholder="As typed \(type again to change\)"/);
+  assert.ok(!tested.includes('s3cret'));
+  await p.panelAction('mongodb', 'form-save', { ...values, password: '' }, {});
+  const saved = JSON.parse(p.record.settings.connections);
+  assert.equal(p.record.secrets[`pw-${saved[0].id}`], 's3cret');
+  assert.ok(!p.record.settings.connections.includes('s3cret'), 'not in the settings');
+});
+
 test('the server in front: its sites’ MongoDB found in their .env and opened through its SSH connection', async () => {
   const { p } = await setup({ conns: [] });
   const place = { server: 'prod-web', production: true };
