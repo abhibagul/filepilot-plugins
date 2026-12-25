@@ -13,6 +13,12 @@
     "network",
     "ssh"
   ],
+  "permission_reasons": {
+    "files:read": "To read a site’s wp-config.php and debug.log.",
+    "files:write": "To turn maintenance mode on and off.",
+    "network": "To check a site’s pages and look for WordPress updates.",
+    "ssh": "To run WP-CLI on the server: backups, updates and clearing caches."
+  },
   "contributes": {
     "steps": [
       {

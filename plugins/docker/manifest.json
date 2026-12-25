@@ -10,6 +10,9 @@
   "permissions": [
     "ssh"
   ],
+  "permission_reasons": {
+    "ssh": "To list, watch and manage the Docker containers of the server you are on."
+  },
   "protocol": {
     "scheme": "docker-container",
     "name": "Docker container"

@@ -1,5 +1,5 @@
 // Pack every plugin in plugins/ into dist/<id>-<version>.zip and write its
-// entry in registry.json (download link, SHA-256, permissions, what it adds).
+// entry in registry.json (download link, SHA-256, size, permissions and why, what it adds, what changed).
 // The zip holds the plugin folder's own files (not src/): for a plugin made
 // of modules, the index.js scripts/bundle.mjs built from them.
 // Usage: node scripts/bundle.mjs && node scripts/build-plugins.mjs
@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { join } from 'node:path';
 import { bundledPlugins, buildPlugin } from './bundle.mjs';
+import { adds, changesOf, features, permissionReasons } from './catalogue.mjs';
 
 const REPO = 'https://github.com/abhibagul/filepilot-plugins';
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
@@ -79,21 +80,6 @@ function zip(files) {
   return Buffer.concat([...parts, centralBuf, end]);
 }
 
-/** What a plugin adds, in the words FilePilot uses. */
-function adds(m) {
-  const c = m.contributes || {};
-  return [
-    ...(m.protocol ? [`Add ${m.protocol.name || m.protocol.scheme} connections`] : []),
-    ...(c.steps || []).map((s) => `Workflow step “${s.title}”`),
-    ...(m.panels || []).map((p) => `Panel “${p.title}”`),
-    ...(c.commands || []).map((s) => {
-      const where = s.where || ['file-menu'];
-      return `“${s.title}” ${where.includes('file-menu') ? 'in the right-click menu' : 'in the command palette'}`;
-    }),
-    ...(c.previews || []).map((p) => `Previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`),
-  ];
-}
-
 // A plugin made of modules (src/) ships its built index.js: it must be what they build now.
 for (const folder of await bundledPlugins()) {
   const { code, current } = await buildPlugin(folder);
@@ -124,6 +110,9 @@ for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter
   const lf = (n, data) => (/\.(json|js|md|svg)$/.test(n) ? Buffer.from(data.toString('utf8').replace(/\r\n/g, '\n'), 'utf8') : data);
   const bytes = zip(await Promise.all(names.map(async (n) => [n, lf(n, await readFile(join(dir, n)))])));
   const file = `${manifest.id}-${manifest.version}.zip`;
+  const changelog = names.find((n) => n.toLowerCase() === 'changelog.md');
+  const changes = changelog ? changesOf(await readFile(join(dir, changelog), 'utf8'), manifest.version) : [];
+  const reasons = permissionReasons(manifest);
   await writeFile(join(distDir, file), bytes);
   const entry = {
     id: manifest.id,
@@ -138,6 +127,10 @@ for (const folder of (await readdir(pluginsDir, { withFileTypes: true })).filter
     min_app_version: manifest.min_app_version,
     permissions: manifest.permissions || [],
     adds: adds(manifest),
+    features: features(manifest),
+    ...(Object.keys(reasons).length ? { permission_reasons: reasons } : {}),
+    ...(changes.length ? { changes } : {}),
+    size: bytes.length,
     ...(icon ? { icon } : {}),
     verified: true,
   };

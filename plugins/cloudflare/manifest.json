@@ -10,6 +10,10 @@
     "network",
     "uploads"
   ],
+  "permission_reasons": {
+    "network": "To reach Cloudflare’s API with the token you give it.",
+    "uploads": "To clear from Cloudflare’s cache the files you just uploaded or changed."
+  },
   "contributes": {
     "steps": [
       {

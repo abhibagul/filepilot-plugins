@@ -37,6 +37,24 @@ for (const p of registry.plugins) {
     fail(id, 'icon is not a PNG picture (its first bytes are wrong: damaged by a line-ending change?)'); continue;
   }
 
+  // What FilePilot 0.9.1 shows when installing or updating: short text only.
+  const text = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+  const KINDS = ['protocol', 'step', 'panel', 'command', 'preview'];
+  if (p.features !== undefined && !(Array.isArray(p.features) && p.features.length <= 200 && p.features.every((f) => f && KINDS.includes(f.kind) && text(f.title, 200) && (f.where === undefined || (Array.isArray(f.where) && f.where.every((w) => text(w, 40))))))) {
+    fail(id, `features must be a list of { kind (${KINDS.join(', ')}), title, where? }`); continue;
+  }
+  if (p.changes !== undefined && !(Array.isArray(p.changes) && p.changes.length <= 6 && p.changes.every((c) => c && (c.title === '' || text(c.title, 120)) && (c.text === '' || text(c.text, 240)) && (c.title || c.text)))) {
+    fail(id, 'changes must be at most 6 { title, text } (title up to 120 characters, text up to 240)'); continue;
+  }
+  if (p.permission_reasons !== undefined) {
+    const r = p.permission_reasons;
+    const listed = Array.isArray(p.permissions) ? p.permissions : [];
+    if (!(r && typeof r === 'object' && !Array.isArray(r) && Object.entries(r).every(([k, v]) => listed.includes(k) && text(v, 200)))) {
+      fail(id, 'permission_reasons must give, for permissions the entry lists, a reason of at most 200 characters'); continue;
+    }
+  }
+  if (p.size !== undefined && !(Number.isInteger(p.size) && p.size > 0)) { fail(id, 'size must be the zip\'s size in bytes'); continue; }
+
   let bytes;
   const built = new URL(`../dist/${p.id}-${p.version}.zip`, import.meta.url);
   if (local && (await stat(built).catch(() => null))) {
@@ -47,6 +65,7 @@ for (const p of registry.plugins) {
     bytes = Buffer.from(await res.arrayBuffer());
   }
   if (bytes.length > 25 * 1024 * 1024) { fail(id, 'zip is larger than 25 MB'); continue; }
+  if (p.size !== undefined && p.size !== bytes.length) { fail(id, `size is ${bytes.length}, not ${p.size}`); continue; }
   const hash = createHash('sha256').update(bytes).digest('hex');
   if (hash.toLowerCase() !== p.sha256.toLowerCase()) { fail(id, `sha256 is ${hash}`); continue; }
 

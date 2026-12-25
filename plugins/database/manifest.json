@@ -12,6 +12,11 @@
     "files:read",
     "files:write"
   ],
+  "permission_reasons": {
+    "database": "To open the databases you choose: tables, SQL, exports, backups and imports.",
+    "files:read": "To import the .sql and CSV files you pick.",
+    "files:write": "To save exports and backups where you choose."
+  },
   "panels": [
     {
       "id": "databases",

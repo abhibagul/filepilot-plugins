@@ -11,6 +11,10 @@
     "files:read",
     "files:write"
   ],
+  "permission_reasons": {
+    "files:read": "To read the images you run it on.",
+    "files:write": "To save the smaller and converted copies next to them."
+  },
   "contributes": {
     "steps": [
       {

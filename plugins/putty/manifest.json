@@ -10,6 +10,9 @@
   "permissions": [
     "programs"
   ],
+  "permission_reasons": {
+    "programs": "To open PuTTY (or KiTTY) on the server you choose, already signed in."
+  },
   "contributes": {
     "commands": [
       {

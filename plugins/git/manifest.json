@@ -11,6 +11,10 @@
     "git",
     "files:read"
   ],
+  "permission_reasons": {
+    "git": "To show the branch, changes and history of your Git folders.",
+    "files:read": "To compare a file’s changes with an earlier version."
+  },
   "panels": [
     {
       "id": "commits",
