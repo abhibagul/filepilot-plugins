@@ -1,0 +1,52 @@
+{
+  "id": "com.filepilot.redis",
+  "name": "Redis explorer",
+  "version": "1.0.0",
+  "description": "Redis and Valkey in FilePilot: on the internet (TLS), on your network, or on a server through its saved SSH connection. Find keys by pattern and type; read and change strings, hashes, lists, sets, sorted sets and streams; set when keys expire; rename and delete; a console as redis-cli; the server's memory, clients, hit rate and slow commands. Workflow blocks run a command and delete the keys a pattern finds. Built only on FilePilot's network connections. Redis is a trademark of Redis Ltd.; this plugin is not made or endorsed by Redis.",
+  "author": "FilePilot",
+  "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/drafts/redis",
+  "icon": "icon.png",
+  "entry": "index.js",
+  "min_app_version": "0.9.1",
+  "tags": ["database", "redis", "valkey", "cache"],
+  "permissions": ["sockets"],
+  "permission_reasons": {
+    "sockets": "To connect to your Redis servers and speak Redis's protocol with them."
+  },
+  "panels": [
+    { "id": "redis", "title": "Redis", "icon": "Zap", "shortcut": "Ctrl+Alt+R" },
+    { "id": "browser", "title": "Redis", "icon": "Zap", "tabOnly": true }
+  ],
+  "contributes": {
+    "steps": [
+      {
+        "id": "command",
+        "title": "Redis: run a command",
+        "description": "Runs a Redis command, e.g. INCR deploys or FLUSHDB, and logs its answer.",
+        "group": "Server",
+        "icon": "SquareTerminal",
+        "summary": "Run {command} on {connection}",
+        "fields": [
+          { "key": "connection", "label": "Connection", "type": "text", "placeholder": "Its name in Redis explorer", "required": true },
+          { "key": "database", "label": "Database", "type": "text", "placeholder": "0" },
+          { "key": "command", "label": "Command", "type": "text", "placeholder": "INFO memory", "required": true, "help": "As in redis-cli; quote words with spaces" }
+        ],
+        "outputs": [{ "key": "redisResult", "label": "The command's answer (Redis: run a command)" }]
+      },
+      {
+        "id": "delete",
+        "title": "Redis: delete keys matching",
+        "description": "Deletes every key a pattern finds, e.g. cache:page:* after a deploy, a batch at a time so Redis stays responsive.",
+        "group": "Server",
+        "icon": "Eraser",
+        "summary": "Delete {pattern} on {connection}",
+        "fields": [
+          { "key": "connection", "label": "Connection", "type": "text", "placeholder": "Its name in Redis explorer", "required": true },
+          { "key": "database", "label": "Database", "type": "text", "placeholder": "0" },
+          { "key": "pattern", "label": "Keys", "type": "text", "placeholder": "cache:page:*", "required": true, "help": "* any text, ? one character, [ab] one of them" }
+        ],
+        "outputs": [{ "key": "redisCount", "label": "Keys deleted (Redis: delete keys matching)" }]
+      }
+    ]
+  }
+}

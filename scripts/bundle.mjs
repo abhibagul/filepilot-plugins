@@ -690,22 +690,31 @@ function applyCuts(src, cuts) {
 
 // ── Command line ──────────────────────────────────────────────────────────
 
-/** The plugin folders (under plugins/) that are built from src/. */
+/** The plugin folders built from src/: those under plugins/ by name, drafts (unlisted) as drafts/<name>. */
 export async function bundledPlugins() {
-  const dir = join(root, 'plugins');
   const out = [];
-  for (const d of await readdir(dir, { withFileTypes: true })) {
-    if (!d.isDirectory()) continue;
+  for (const [base, prefix] of [
+    ['plugins', ''],
+    ['drafts', 'drafts/'],
+  ]) {
+    const dir = join(root, base);
+    let entries = [];
     try {
-      if ((await stat(join(dir, d.name, 'src', 'main.js'))).isFile()) out.push(d.name);
+      entries = await readdir(dir, { withFileTypes: true });
     } catch {}
+    for (const d of entries) {
+      if (!d.isDirectory()) continue;
+      try {
+        if ((await stat(join(dir, d.name, 'src', 'main.js'))).isFile()) out.push(prefix + d.name);
+      } catch {}
+    }
   }
   return out.sort();
 }
 
 /** Build one plugin: { file, code, current } (current: what index.js holds now). */
 export async function buildPlugin(folder) {
-  const dir = join(root, 'plugins', folder);
+  const dir = folder.startsWith('drafts/') ? join(root, folder) : join(root, 'plugins', folder);
   const manifest = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8'));
   const { code } = await bundle(join(dir, 'src', 'main.js'), { title: manifest.name });
   const file = join(dir, manifest.entry || 'index.js');

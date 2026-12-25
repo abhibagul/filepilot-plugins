@@ -1,0 +1,12 @@
+{
+  "id": "com.example.kit",
+  "name": "Kit",
+  "version": "1.0.0",
+  "description": "Uses each part of FilePilot 0.9.1's plugin kit, for scripts/tests/kit.test.mjs.",
+  "permissions": ["files:read", "files:write"],
+  "panels": [{ "id": "main", "title": "Checks", "icon": "Activity" }, { "id": "item", "title": "Check", "tabOnly": true }],
+  "contributes": {
+    "steps": [{ "id": "pick", "title": "Pick", "changes": false, "fields": [] }],
+    "commands": [{ "id": "import", "title": "Import…", "where": ["palette"] }]
+  }
+}
