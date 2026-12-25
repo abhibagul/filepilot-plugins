@@ -1,8 +1,8 @@
 {
   "id": "com.filepilot.tor",
   "name": "Tor",
-  "version": "1.0.1",
-  "description": "Send the connections you choose, or all of them, through Tor: servers see a Tor address instead of yours, and you can get a new address at any time. Works with SFTP, FTP and cloud storage, also for syncs and the SSH terminal. Uses Tor Browser's Tor, or starts its own while FilePilot runs.",
+  "version": "1.1.0",
+  "description": "Send the connections you choose, or all of them, through Tor: servers see a Tor address, and which country it is in, instead of yours, with a new address at any time. Works with SFTP, FTP and cloud storage, also for syncs and the SSH terminal. Uses Tor Browser's Tor, or starts its own (with exit countries and bridges). Watches that Tor still answers, and when a server refuses Tor, tries other addresses or lets just that one connect directly. Tor and the onion logo are trademarks of The Tor Project; this plugin is not endorsed by it.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/tor",
   "icon": "icon.png",
@@ -12,6 +12,11 @@
     "programs",
     "proxy"
   ],
+  "permission_reasons": {
+    "network": "To ask, through Tor, which address servers see and where its exit relay is.",
+    "programs": "To start Tor (and its bridge program) when no Tor is running.",
+    "proxy": "To send the connections you choose through Tor."
+  },
   "panels": [
     {
       "id": "tor",

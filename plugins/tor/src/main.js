@@ -1,11 +1,17 @@
 // Tor for FilePilot: send the connections you choose (or all) through Tor,
 // so servers see a Tor address instead of yours, with a new address when you
 // ask. It uses Tor Browser's Tor when it is open (or a Tor service), else it
-// starts its own Tor while FilePilot runs. While Tor is on, the connections
-// it carries never connect without it: FilePilot refuses them until Tor
-// answers. New address: Tor gives each SOCKS user name its own circuit.
+// starts its own Tor while FilePilot runs (exit countries and bridges are
+// its own). While Tor is on, the connections it carries never connect
+// without it: FilePilot refuses them until Tor answers, and this plugin
+// watches that Tor still answers. A server that refuses Tor gets other
+// addresses tried, or goes directly while every other stays on Tor.
+// New address: Tor gives each SOCKS user name its own circuit.
+// Tor and the onion logo are trademarks of The Tor Project; this plugin is
+// not endorsed by it.
 
-import { bootstrap, newCircuit, routeOf, torProblem } from './parse.js';
+import { arc, bridgeArgs, bridgeLines, bootstrap, builtinFrom, countryName, exitArgs, homePoint, newCircuit, parseBridges, pathFrom, routeOf, stagesOf, torProblem } from './parse.js';
+import { countryPoint } from './world.js';
 import { BROWSER_PORT, SERVICE_PORT, TOR_PLACES, checkAddress, get, newAddress, start, state, stop } from './tor.js';
 import './panel.js';
 
@@ -87,4 +93,4 @@ FilePilotAPI.registerCheck(async () => {
   /* the panel says what went wrong when it is opened */
 });
 
-if (typeof module !== 'undefined') module.exports = { newCircuit, bootstrap, torProblem, routeOf, TOR_PLACES };
+if (typeof module !== 'undefined') module.exports = { newCircuit, bootstrap, torProblem, routeOf, TOR_PLACES, stagesOf, exitArgs, countryName, parseBridges, bridgeLines, bridgeArgs, builtinFrom, pathFrom, homePoint, arc, countryPoint };
