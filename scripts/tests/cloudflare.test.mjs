@@ -449,6 +449,50 @@ test('when files change: only sites switched on are cleared, renames at their ol
   assert.match(html, /After upload, delete, rename · Shop server/);
 });
 
+test('when files change: a site that cannot be cleared does not keep the others from it', async () => {
+  const cf = fakeCloudflare({ refuse: (path) => path === `/zones/${CLIENT}/purge_cache` });
+  const siteOpts = JSON.stringify({ [SHOP]: { autoClear: true, bothHosts: false }, [CLIENT]: { autoClear: true, bothHosts: false } });
+  const plugin = await loadPlugin({ dir, http: cf.http, ...both, settings: { ...both.settings, siteOpts } });
+  const r = await plugin.change([
+    { change: 'upload', path: '/home/u1/domains/clientsite.co/public_html/b.js', connection: { id: 'p-h', name: 'h', website: null } },
+    { change: 'upload', path: '/var/www/html/a.css', url: 'https://shop.example.com/a.css', connection: shop },
+  ]);
+  assert.match(r.message, /^cleared 1 file on shop\.example\.com after your changes; not cleared: clientsite\.co: The API token is not allowed/);
+  assert.deepEqual(cf.purges().filter((c) => c.path.includes(SHOP)).map((c) => c.body.files), [['https://shop.example.com/a.css']]);
+});
+
+test('warm-up of a whole site: the pages of a sitemap index (WordPress, Yoast)', async () => {
+  const xml = (locs) => `<?xml version="1.0"?><urlset>${locs.map((l) => `<url><loc>${l}</loc></url>`).join('')}</urlset>`;
+  const site = (url) =>
+    url.endsWith('/sitemap.xml')
+      ? { status: 200, body: xml(['https://shop.example.com/wp-sitemap-posts-post-1.xml', 'https://shop.example.com/wp-sitemap-posts-page-1.xml']) }
+      : url.endsWith('-post-1.xml')
+        ? { status: 200, body: xml(['https://shop.example.com/hello/', 'https://shop.example.com/news/']) }
+        : url.endsWith('-page-1.xml')
+          ? { status: 200, body: xml(['https://shop.example.com/about/', 'https://shop.example.com/hello/']) }
+          : { status: 200, headers: {} };
+  const cf = fakeCloudflare({ site });
+  const plugin = await loadPlugin({ dir, http: cf.http, ...both, settings: { ...both.settings, zone: SHOP } });
+  const warm = await plugin.runStep('warm-up', { zone: '', pages: 'sitemap' });
+  assert.equal(warm.message, 'Warmed up 4 of 4 page(s) on shop.example.com');
+  const loaded = cf.calls.filter((c) => c.site && !c.site.endsWith('.xml')).map((c) => c.site).sort();
+  assert.deepEqual(loaded, ['https://shop.example.com/', 'https://shop.example.com/about/', 'https://shop.example.com/hello/', 'https://shop.example.com/news/']);
+});
+
+test('check cache: an address that does not answer is said, and the others are still checked', async () => {
+  const cf = fakeCloudflare({
+    site: (url) => {
+      if (url.endsWith('/down')) throw new Error('Could not connect');
+      return { status: url.endsWith('/gone') ? 404 : 200, headers: { 'cf-ray': '1', 'cf-cache-status': 'HIT' } };
+    },
+  });
+  const plugin = await loadPlugin({ dir, http: cf.http, ...both });
+  const r = await plugin.runStep('check-cache', { urls: 'https://shop.example.com/down\nhttps://shop.example.com/gone\nhttps://shop.example.com/a.css' });
+  assert.equal(r.message, '1 address not cached, of 3');
+  assert.deepEqual(r.outcome.details.map((d) => d.status), ['error', 'error', 'ok']);
+  assert.match(r.outcome.details[1].text, /the site answered 404/);
+});
+
 test('workflow blocks: clear what earlier steps changed', async () => {
   const cf = fakeCloudflare();
   const plugin = await loadPlugin({ dir, http: cf.http, ...both });

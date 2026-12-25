@@ -1,5 +1,14 @@
 # Changes
 
+## 1.1.1
+
+- **Check this site** is quicker on sites with many plugins: plugins and themes are read a few at a time, and WordPress.org is asked its three questions at once. A plugin or theme folder that cannot be read is left out rather than stopping the check.
+- **Back up the database** asks the server where the file really goes: a path through ~ or a link that ends inside the site's folder is refused (anyone could download it there), not only one written out in full.
+- **Update…** asks WP-CLI what is waiting with four commands at once.
+- When wp-includes/version.php could not be read, Check this site no longer reports "WordPress ? → 6.8" as an update.
+- Counts of 1,000 or more are written with a thousands separator (1,200 warnings); sizes of a gigabyte or more in GB.
+- Its code is now made of modules (in `src/`), built into the one file FilePilot runs.
+
 ## 1.1.0
 
 - **Works on the site's folder**: right-click it, or its wp-config.php, wp-content or wp-admin; a folder that is not a WordPress site is said.

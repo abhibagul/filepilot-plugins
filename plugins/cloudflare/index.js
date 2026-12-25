@@ -1,17 +1,17 @@
-// @ts-check
-// Cloudflare for FilePilot: clear Cloudflare's cache after you upload, for
-// all your sites, in one or several Cloudflare accounts.
-//
-// Which site a file belongs to, in this order:
-//   1. its connection's website (connection settings → Website), which FilePilot
-//      turns into the file's web address;
-//   2. the site's name in its path (…/domains/example.com/public_html/…);
-//   3. a folder learned earlier on that connection;
-//   4. else it asks: the connection's website (saved there by FilePilot), or,
-//      when the connection already has another website, the site of that folder.
-//
-// The panel: a list of sites and a page per site in the side bar; a table of
-// all sites when it is wide (opened in a tab).
+// Cloudflare: built by scripts/bundle.mjs from plugins/cloudflare/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
+
+// ── shared/format.js (plural) ─────────────────────────────────────────────────
+
+// Numbers and sizes in words.
+
+/** "1 file", "2,500 files"; `many` for words that do not just take an s. */
+const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString('en')} ${n === 1 ? one : many}`;
+
+// ── plugins/cloudflare/src/api.js ─────────────────────────────────────────────
+
+// Talking to Cloudflare: requests with retries, the sites (zones) of every account, clearing.
 
 const API = 'https://api.cloudflare.com/client/v4';
 /** Cloudflare takes up to 100 addresses or folders per request, on every plan. */
@@ -24,78 +24,6 @@ const FINISH_SETUP = 'https://developers.cloudflare.com/dns/zone-setups/full-set
 const ZONES_FOR_MS = 60_000;
 /** The first token is the "API token" setting; others are secrets of their own. */
 const MAIN = 'main';
-
-FilePilotAPI.registerSetting('token', {
-  label: 'API token',
-  type: 'password',
-  required: true,
-  group: 'Account',
-  placeholder: 'Paste your Cloudflare API token',
-  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Optional: Zone → Zone Settings → Edit (pause caching, Under attack, Always Online, browser cache), Zone → Analytics → Read (traffic), Zone → Cache Rules → Edit (cache everything in a folder). More accounts: the Cloudflare panel → Tokens.',
-  link: { label: 'Create a token', url: TOKEN_PAGE },
-});
-FilePilotAPI.registerSetting('zone', {
-  label: 'Main site',
-  type: 'select',
-  group: 'Account',
-  help: 'Used by workflow steps that name no site.',
-  options: async () => (await listZones()).map((z) => ({ value: z.id, label: z.name })),
-});
-
-// ── Accounts (tokens) ────────────────────────────────────────────────────
-
-/** @typedef {{ id: string, label: string }} Account */
-/** @typedef {{ id: string, name: string, status: string, plan: string, paused: boolean, cfAccount: string, accountId: string }} Zone */
-
-async function setting(/** @type {string} */ key) {
-  return ((await FilePilotAPI.getSetting(key)) || '').trim();
-}
-
-async function readJson(/** @type {string} */ key, /** @type {any} */ fallback) {
-  try {
-    const v = await FilePilotAPI.getSetting(key);
-    return v ? JSON.parse(v) : fallback;
-  } catch (_) {
-    return fallback;
-  }
-}
-
-async function tokenOf(/** @type {string} */ accountId) {
-  return accountId === MAIN ? await setting('token') : ((await FilePilotAPI.getSecret(`token.${accountId}`)) || '').trim();
-}
-
-/** The accounts with a token: the main one (the setting) first. */
-async function accounts() {
-  /** @type {Account[]} */
-  const saved = (await readJson('accounts', [])).filter((/** @type {any} */ a) => a && typeof a.id === 'string');
-  /** @type {Account[]} */
-  const list = [];
-  if (await setting('token')) list.push(saved.find((a) => a.id === MAIN) || { id: MAIN, label: 'Main' });
-  for (const a of saved) if (a.id !== MAIN && (await tokenOf(a.id))) list.push(a);
-  return list;
-}
-
-async function addAccount(/** @type {string} */ label, /** @type {string} */ token) {
-  const list = await accounts();
-  const id = list.some((a) => a.id === MAIN) ? `a${Date.now().toString(36)}` : MAIN;
-  const name = label.trim() || (id === MAIN ? 'Main' : `Account ${list.length + 1}`);
-  if (id === MAIN) await FilePilotAPI.saveSetting('token', token);
-  else await FilePilotAPI.saveSecret(`token.${id}`, token);
-  /** @type {Account[]} */
-  const saved = await readJson('accounts', []);
-  await FilePilotAPI.saveSetting('accounts', JSON.stringify([...saved.filter((a) => a.id !== id), { id, label: name }]));
-  zoneCache = null;
-  return { id, label: name };
-}
-
-async function removeAccount(/** @type {string} */ id) {
-  if (id === MAIN) await FilePilotAPI.saveSetting('token', '');
-  else await FilePilotAPI.saveSecret(`token.${id}`, '');
-  /** @type {Account[]} */
-  const saved = await readJson('accounts', []);
-  await FilePilotAPI.saveSetting('accounts', JSON.stringify(saved.filter((a) => a.id !== id)));
-  zoneCache = null;
-}
 
 // ── Talking to Cloudflare ────────────────────────────────────────────────
 
@@ -151,6 +79,11 @@ async function cf(/** @type {string} */ accountId, /** @type {string} */ path, /
 
 /** @type {{ at: number, key: string, zones: Zone[], problems: { account: Account, message: string }[] } | null} */
 let zoneCache = null;
+
+/** Read the sites again next time (after a token is added or removed). */
+function forgetZones() {
+  zoneCache = null;
+}
 
 /** The sites all tokens reach, by name; tokens that fail are listed in `problems`. */
 async function loadZones(fresh = false) {
@@ -269,7 +202,238 @@ async function purgeList(
   return { cleared, skipped };
 }
 
-// ── What a site's clears include ──────────────────────────────────────────
+// ── plugins/cloudflare/src/accounts.js ────────────────────────────────────────
+
+// Cloudflare accounts: the API tokens FilePilot keeps, one per account.
+
+/** @typedef {{ id: string, label: string }} Account */
+/** @typedef {{ id: string, name: string, status: string, plan: string, paused: boolean, cfAccount: string, accountId: string }} Zone */
+
+async function setting(/** @type {string} */ key) {
+  return ((await FilePilotAPI.getSetting(key)) || '').trim();
+}
+
+async function readJson(/** @type {string} */ key, /** @type {any} */ fallback) {
+  try {
+    const v = await FilePilotAPI.getSetting(key);
+    return v ? JSON.parse(v) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+async function tokenOf(/** @type {string} */ accountId) {
+  return accountId === MAIN ? await setting('token') : ((await FilePilotAPI.getSecret(`token.${accountId}`)) || '').trim();
+}
+
+/** The accounts with a token: the main one (the setting) first. */
+async function accounts() {
+  /** @type {Account[]} */
+  const saved = (await readJson('accounts', [])).filter((/** @type {any} */ a) => a && typeof a.id === 'string');
+  /** @type {Account[]} */
+  const list = [];
+  if (await setting('token')) list.push(saved.find((a) => a.id === MAIN) || { id: MAIN, label: 'Main' });
+  for (const a of saved) if (a.id !== MAIN && (await tokenOf(a.id))) list.push(a);
+  return list;
+}
+
+async function addAccount(/** @type {string} */ label, /** @type {string} */ token) {
+  const list = await accounts();
+  const id = list.some((a) => a.id === MAIN) ? `a${Date.now().toString(36)}` : MAIN;
+  const name = label.trim() || (id === MAIN ? 'Main' : `Account ${list.length + 1}`);
+  if (id === MAIN) await FilePilotAPI.saveSetting('token', token);
+  else await FilePilotAPI.saveSecret(`token.${id}`, token);
+  /** @type {Account[]} */
+  const saved = await readJson('accounts', []);
+  await FilePilotAPI.saveSetting('accounts', JSON.stringify([...saved.filter((a) => a.id !== id), { id, label: name }]));
+  forgetZones();
+  return { id, label: name };
+}
+
+async function removeAccount(/** @type {string} */ id) {
+  if (id === MAIN) await FilePilotAPI.saveSetting('token', '');
+  else await FilePilotAPI.saveSecret(`token.${id}`, '');
+  /** @type {Account[]} */
+  const saved = await readJson('accounts', []);
+  await FilePilotAPI.saveSetting('accounts', JSON.stringify(saved.filter((a) => a.id !== id)));
+  forgetZones();
+}
+
+// ── plugins/cloudflare/src/places.js ──────────────────────────────────────────
+
+// Where files are on the web: a connection's website, web roots, folders learned before; finding the sites of chosen files.
+
+const norm = (/** @type {string} */ p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+
+/** The address of a file on the server, from a site's address and folder; null when it is not inside. */
+function urlOf(/** @type {string} */ address, /** @type {string} */ root, /** @type {string} */ path) {
+  const p = norm(path);
+  const r = norm(root || '');
+  if (r && !(p === r || p.startsWith(`${r}/`))) return null;
+  const rest = (r ? p.slice(r.length) : p) || '/';
+  const encoded = rest
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+  return address.replace(/\/+$/, '') + (encoded.startsWith('/') ? encoded : `/${encoded}`);
+}
+
+/** Folders a website is usually served from. */
+const WEB_ROOTS = ['public_html', 'public', 'htdocs', 'httpdocs', 'www', 'html', 'web', 'webroot', 'wwwroot', 'dist', 'build', '_site'];
+
+/** The folder a site is probably served from, for a file in it (a folder counts as a place inside itself). */
+function guessRoot(/** @type {string} */ path, /** @type {string} */ siteName, isDir = false) {
+  const parts = norm(path).split('/');
+  if (!isDir) parts.pop();
+  for (let i = parts.length - 1; i > 0; i--) if (WEB_ROOTS.includes(parts[i].toLowerCase())) return parts.slice(0, i + 1).join('/') || '/';
+  if (siteName) {
+    const i = parts.findIndex((p) => p.toLowerCase() === siteName.toLowerCase() || p.toLowerCase() === `www.${siteName.toLowerCase()}`);
+    if (i > 0) return parts.slice(0, i + 1).join('/');
+  }
+  return parts.join('/') || '/';
+}
+
+/**
+ * A site named in the path, as shared hosting lays out several domains
+ * (/home/u/domains/example.com/public_html/…): its web address, or null.
+ */
+function fromPath(/** @type {Zone[]} */ zones, /** @type {string} */ path) {
+  const parts = norm(path).split('/');
+  for (let i = parts.length - 1; i > 0; i--) {
+    const seg = parts[i].toLowerCase();
+    const zone = zones.find((z) => seg === z.name || seg === `www.${z.name}`);
+    if (!zone) continue;
+    // The web root under it (public_html, public…), else the domain's folder itself.
+    let root = parts.slice(0, i + 1).join('/');
+    for (let j = i + 1; j < parts.length; j++) {
+      if (WEB_ROOTS.includes(parts[j].toLowerCase())) {
+        root = parts.slice(0, j + 1).join('/');
+        break;
+      }
+    }
+    const url = urlOf(`https://${seg}`, root, path);
+    return url ? { zone, url } : null;
+  }
+  return null;
+}
+
+/** @typedef {{ conn: string, server: string | null, root: string, address: string, zoneId: string }} Learned */
+
+/** The site of a file in a folder learned earlier on this connection (the deepest folder wins). */
+function fromLearned(/** @type {Learned[]} */ learned, /** @type {Zone[]} */ zones, /** @type {string} */ conn, /** @type {string} */ path) {
+  /** @type {{ zone: Zone, url: string, depth: number } | null} */
+  let best = null;
+  for (const l of learned) {
+    if (l.conn !== conn) continue;
+    const zone = zones.find((z) => z.id === l.zoneId);
+    const url = zone ? urlOf(l.address, l.root, path) : null;
+    if (zone && url && (!best || norm(l.root).length > best.depth)) best = { zone, url, depth: norm(l.root).length };
+  }
+  return best;
+}
+
+/**
+ * Where each chosen file is: its site and address, the host no token
+ * reaches (`missing`), or neither.
+ */
+async function locateAll(/** @type {any[]} */ chosen, /** @type {Zone[]} */ zones, /** @type {string} */ conn, /** @type {{ url: string, root: string } | null} */ website) {
+  /** @type {Learned[]} */
+  const learned = await readJson('folders', []);
+  // Version 1.0 kept one website address and server folder, for any server.
+  const [oldSite, oldRoot] = [await setting('site'), await setting('root')];
+  return chosen.map((f) => {
+    // 1. The connection's website (FilePilot gave the file its address; a website set just now applies here).
+    const url = website ? urlOf(website.url, website.root, f.path) : f.url;
+    if (url) {
+      const zone = zoneForHost(zones, hostOf(url));
+      return zone ? { f, zone, url } : { f, missing: hostOf(url) };
+    }
+    // 2. The site's name in the path; 3. a folder learned before.
+    const found = fromPath(zones, f.path) || fromLearned(learned, zones, conn, f.path);
+    if (found) return { f, zone: found.zone, url: found.url };
+    const old = oldSite ? urlOf(oldSite, oldRoot, f.path) : null;
+    const oldZone = old ? zoneForHost(zones, hostOf(old)) : null;
+    return old && oldZone ? { f, zone: oldZone, url: old } : { f };
+  });
+}
+
+/**
+ * Each chosen file's site and web address: found by itself, else asked once
+ * (the connection's website, or which site a folder is). Null when the
+ * person cancels.
+ */
+async function resolveChosen(/** @type {any} */ ctx, /** @type {Zone[]} */ zones, /** @type {string} */ submit) {
+  const chosen = ctx.files;
+  const conn = ctx.connection ? ctx.connection.id || ctx.connection.name : 'local';
+  /** @type {{ url: string, root: string } | null} */
+  let website = null;
+  let located = await locateAll(chosen, zones, conn, website);
+  const first = located.find((l) => !l.zone && !l.missing);
+  if (first) {
+    const f = first.f;
+    const lower = norm(f.path).toLowerCase();
+    const guess = zones.find((z) => lower.includes(z.name.toLowerCase()));
+    const root = guessRoot(f.path, guess ? guess.name : '', f.isDir);
+    if (ctx.connection && !ctx.connection.website) {
+      // The connection has no website yet: FilePilot asks for it and saves it in the connection.
+      website = await ctx.askWebsite({ url: guess ? `https://${guess.name}` : '', root });
+      if (!website) return null;
+    } else {
+      // This computer, or a folder outside the connection's website: which site is it?
+      const rest = norm(f.path).slice(root === '/' ? 0 : root.length) || '/';
+      const answer = await ctx.ask({
+        title: `Which site is ${f.isDir ? 'this folder' : 'this file'} on?`,
+        message: `FilePilot remembers it for this folder and the folders inside it${ctx.server ? ` on ${ctx.server}` : ''}.`,
+        submit,
+        fields: [
+          { key: 'zone', label: 'Site', type: 'select', options: zones.map((z) => ({ value: z.id, label: z.name })), default: (guess || zones[0]).id },
+          { key: 'address', label: 'Website address', placeholder: 'https://example.com', help: 'Where visitors open the site.', default: guess ? `https://${guess.name}` : '', required: true },
+          {
+            key: 'root',
+            label: 'Server folder of the site',
+            help: `The folder served at the website address (its index.html or index.php is here). With this folder, ${f.name} is at ${guess ? `https://${guess.name}` : 'the website address'}${rest}.`,
+            default: root,
+            required: true,
+          },
+        ],
+      });
+      if (!answer) return null;
+      const address = String(answer.address || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/[^/\s]+/i.test(address)) throw new Error('The website address starts with https://');
+      /** @type {Learned[]} */
+      const learned = await readJson('folders', []);
+      const entry = { conn, server: ctx.server, root: norm(String(answer.root || '')) || '/', address, zoneId: String(answer.zone) };
+      await FilePilotAPI.saveSetting('folders', JSON.stringify([...learned.filter((l) => !(l.conn === conn && l.root === entry.root)), entry]));
+    }
+    located = await locateAll(chosen, zones, conn, website);
+  }
+  return located;
+}
+
+// ── shared/async.js (eachAtOnce) ──────────────────────────────────────────────
+
+// Work on many things, a few at a time.
+
+/**
+ * fn on each item, `limit` at a time (a server answers several requests sooner than one after another, and
+ * is not crowded by all at once); the results in the items' order.
+ */
+async function eachAtOnce(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+// ── plugins/cloudflare/src/clears.js ──────────────────────────────────────────
+
+// What a site's clears include (both hosts, versions, the pages that show a file) and warming pages up after.
 
 /**
  * @typedef {{
@@ -382,42 +546,71 @@ async function clearSet(
 /** At most this many pages are loaded again after a clear. */
 const WARM_MAX = 30;
 
+/** Pages loaded at once while warming up: quick, without crowding the site. */
+const WARM_AT_ONCE = 4;
+const WARM_HEADERS = { 'User-Agent': 'FilePilot cache warm-up' };
+
 /**
  * Load pages again right after clearing them, so Cloudflare fetches them
  * now and the first visitor gets them from its cache. Nothing is downloaded
  * twice: only what was cleared (or, for everything, the home page and the
- * sitemap's pages).
+ * sitemap's pages). A few at once; Stop ends it.
  */
 async function warmUp(/** @type {Zone} */ zone, /** @type {string[]} */ urls, /** @type {Progress} */ progress = async () => true) {
   const list = [...new Set(urls)].filter((u) => /^https?:\/\//i.test(u)).slice(0, WARM_MAX);
   let ok = 0;
-  for (const [i, url] of list.entries()) {
-    if (!(await progress(i, list.length, `Warming up ${zone.name}…`))) break;
+  let done = 0;
+  let stopped = false;
+  await eachAtOnce(list, WARM_AT_ONCE, async (url) => {
+    if (stopped || !(await progress(done, list.length, `Warming up ${zone.name}…`))) {
+      stopped = true;
+      return;
+    }
     try {
-      const res = await FilePilotAPI.http(url, { method: 'GET', headers: { 'User-Agent': 'FilePilot cache warm-up' } });
+      const res = await FilePilotAPI.http(url, { method: 'GET', headers: WARM_HEADERS });
       if (res.status < 400) ok++;
     } catch (_) {
       // A page that does not load is left as it is.
     }
-  }
+    done++;
+  });
   return ok;
 }
 
-/** The pages to warm after clearing everything: the home page and up to 30 pages of the sitemap. */
+/** The <loc> addresses of a sitemap: its pages, and the sitemaps it lists (a sitemap index, as WordPress and Yoast make). */
+async function sitemap(/** @type {string} */ url) {
+  try {
+    const res = await FilePilotAPI.http(url, { method: 'GET', headers: WARM_HEADERS });
+    if (res.status >= 400) return { pages: [], maps: [] };
+    const locs = [...String(res.body || '').matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+    const isMap = (/** @type {string} */ u) => /\.xml(\.gz)?(\?|$)/i.test(u);
+    return { pages: locs.filter((u) => !isMap(u)), maps: locs.filter(isMap) };
+  } catch (_) {
+    return { pages: [], maps: [] };
+  }
+}
+
+/** The pages to warm after clearing everything: the home page and up to 30 pages of the sitemap (through an index, its first 3 sitemaps). */
 async function sitePages(/** @type {Zone} */ zone) {
   const home = `https://${zone.name}/`;
   /** @type {string[]} */
   const pages = [home];
-  try {
-    const res = await FilePilotAPI.http(`https://${zone.name}/sitemap.xml`, { method: 'GET', headers: { 'User-Agent': 'FilePilot cache warm-up' } });
-    if (res.status < 400) for (const m of String(res.body || '').matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)) if (!pages.includes(m[1]) && !/\.xml(\?|$)/i.test(m[1])) pages.push(m[1]);
-  } catch (_) {
-    // No sitemap: the home page.
+  const add = (/** @type {string[]} */ list) => {
+    for (const u of list) if (!pages.includes(u)) pages.push(u);
+  };
+  // No sitemap: the home page.
+  const top = await sitemap(`https://${zone.name}/sitemap.xml`);
+  add(top.pages);
+  for (const m of top.maps.slice(0, 3)) {
+    if (pages.length >= WARM_MAX) break;
+    add((await sitemap(m)).pages);
   }
   return pages.slice(0, WARM_MAX);
 }
 
-// ── Traffic, speed settings and cache rules ──────────────────────────────
+// ── plugins/cloudflare/src/speed.js ───────────────────────────────────────────
+
+// A site's traffic, its speed settings and the cache rules FilePilot adds for folders.
 
 /** A GraphQL Analytics query with an account's token: its data, or a clear error. */
 async function gql(/** @type {string} */ accountId, /** @type {string} */ query, /** @type {Record<string, unknown>} */ variables) {
@@ -572,79 +765,30 @@ function cacheVerdict(/** @type {Record<string, string>} */ headers) {
   }
 }
 
-// ── Where files are: web roots, learned folders ──────────────────────────
-
-const norm = (/** @type {string} */ p) => p.replace(/\\/g, '/').replace(/\/+$/, '');
-const plural = (/** @type {number} */ n, /** @type {string} */ word) => `${n} ${word}${n === 1 ? '' : word.endsWith('s') ? 'es' : 's'}`;
-
-/** The address of a file on the server, from a site's address and folder; null when it is not inside. */
-function urlOf(/** @type {string} */ address, /** @type {string} */ root, /** @type {string} */ path) {
-  const p = norm(path);
-  const r = norm(root || '');
-  if (r && !(p === r || p.startsWith(`${r}/`))) return null;
-  const rest = (r ? p.slice(r.length) : p) || '/';
-  const encoded = rest
-    .split('/')
-    .map((part) => encodeURIComponent(part))
-    .join('/');
-  return address.replace(/\/+$/, '') + (encoded.startsWith('/') ? encoded : `/${encoded}`);
-}
-
-/** Folders a website is usually served from. */
-const WEB_ROOTS = ['public_html', 'public', 'htdocs', 'httpdocs', 'www', 'html', 'web', 'webroot', 'wwwroot', 'dist', 'build', '_site'];
-
-/** The folder a site is probably served from, for a file in it (a folder counts as a place inside itself). */
-function guessRoot(/** @type {string} */ path, /** @type {string} */ siteName, isDir = false) {
-  const parts = norm(path).split('/');
-  if (!isDir) parts.pop();
-  for (let i = parts.length - 1; i > 0; i--) if (WEB_ROOTS.includes(parts[i].toLowerCase())) return parts.slice(0, i + 1).join('/') || '/';
-  if (siteName) {
-    const i = parts.findIndex((p) => p.toLowerCase() === siteName.toLowerCase() || p.toLowerCase() === `www.${siteName.toLowerCase()}`);
-    if (i > 0) return parts.slice(0, i + 1).join('/');
+/** Set a Cloudflare setting of a site; its value after. */
+async function setZoneSetting(/** @type {Zone} */ zone, /** @type {string} */ name, /** @type {unknown} */ value) {
+  try {
+    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/${name}`, { method: 'PATCH', body: { value } });
+    return r && r.value;
+  } catch (e) {
+    const text = e instanceof Error ? e.message : String(e);
+    throw new Error(/not allowed/.test(text) ? 'The token may not change this setting: give it Zone → Zone Settings → Edit' : text);
   }
-  return parts.join('/') || '/';
 }
 
-/**
- * A site named in the path, as shared hosting lays out several domains
- * (/home/u/domains/example.com/public_html/…): its web address, or null.
- */
-function fromPath(/** @type {Zone[]} */ zones, /** @type {string} */ path) {
-  const parts = norm(path).split('/');
-  for (let i = parts.length - 1; i > 0; i--) {
-    const seg = parts[i].toLowerCase();
-    const zone = zones.find((z) => seg === z.name || seg === `www.${z.name}`);
-    if (!zone) continue;
-    // The web root under it (public_html, public…), else the domain's folder itself.
-    let root = parts.slice(0, i + 1).join('/');
-    for (let j = i + 1; j < parts.length; j++) {
-      if (WEB_ROOTS.includes(parts[j].toLowerCase())) {
-        root = parts.slice(0, j + 1).join('/');
-        break;
-      }
-    }
-    const url = urlOf(`https://${seg}`, root, path);
-    return url ? { zone, url } : null;
+/** A zone setting's value, or '' when the token may not read it. */
+async function zoneSetting(/** @type {Zone} */ zone, /** @type {string} */ name) {
+  try {
+    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/${name}`);
+    return r && r.value !== undefined && r.value !== null ? String(r.value) : '';
+  } catch (_) {
+    return '';
   }
-  return null;
 }
 
-/** @typedef {{ conn: string, server: string | null, root: string, address: string, zoneId: string }} Learned */
+// ── plugins/cloudflare/src/history.js ─────────────────────────────────────────
 
-/** The site of a file in a folder learned earlier on this connection (the deepest folder wins). */
-function fromLearned(/** @type {Learned[]} */ learned, /** @type {Zone[]} */ zones, /** @type {string} */ conn, /** @type {string} */ path) {
-  /** @type {{ zone: Zone, url: string, depth: number } | null} */
-  let best = null;
-  for (const l of learned) {
-    if (l.conn !== conn) continue;
-    const zone = zones.find((z) => z.id === l.zoneId);
-    const url = zone ? urlOf(l.address, l.root, path) : null;
-    if (zone && url && (!best || norm(l.root).length > best.depth)) best = { zone, url, depth: norm(l.root).length };
-  }
-  return best;
-}
-
-// ── The last clears ──────────────────────────────────────────────────────
+// The last clears, for the panel.
 
 /** @typedef {{ zone: string, what: string, at: string, via: string }} Clear */
 
@@ -663,43 +807,9 @@ const ago = (/** @type {string} */ iso) => {
   return new Date(iso).toLocaleDateString();
 };
 
-// ── Test settings ─────────────────────────────────────────────────────────
+// ── plugins/cloudflare/src/steps.js ───────────────────────────────────────────
 
-FilePilotAPI.registerCheck(async () => {
-  const list = await accounts();
-  if (!list.length) return { ok: false, message: 'No API token yet', details: ['Paste a token above, or in the Cloudflare panel.'] };
-  const { zones, problems } = await loadZones(true);
-  /** @type {string[]} */
-  const details = [];
-  for (const a of list) {
-    const p = problems.find((x) => x.account.id === a.id);
-    const n = zones.filter((z) => z.accountId === a.id).length;
-    details.push(p ? `${a.label}: ${p.message}` : `${a.label}: ${plural(n, 'site')}`);
-  }
-  if (problems.length) {
-    return { ok: false, message: problems.length === list.length ? (list.length === 1 ? problems[0].message : 'No token works') : `${plural(problems.length, 'token')} of ${list.length} do not work`, details };
-  }
-  if (!zones.length) return { ok: false, message: 'The token works but reaches no sites', details: [...details, 'In Cloudflare, edit the token: Zone Resources → Include → your sites (or All zones).'] };
-  const pending = zones.filter((z) => z.status !== 'active').length;
-  return {
-    ok: true,
-    message: `Connected: ${plural(zones.length, 'site')}${list.length > 1 ? ` in ${list.length} accounts` : ''}${pending ? `, ${pending} not live on Cloudflare yet` : ''}`,
-    details,
-  };
-});
-
-// ── Workflow steps ────────────────────────────────────────────────────────
-
-/** Set a Cloudflare setting of a site; its value after. */
-async function setZoneSetting(/** @type {Zone} */ zone, /** @type {string} */ name, /** @type {unknown} */ value) {
-  try {
-    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/${name}`, { method: 'PATCH', body: { value } });
-    return r && r.value;
-  } catch (e) {
-    const text = e instanceof Error ? e.message : String(e);
-    throw new Error(/not allowed/.test(text) ? 'The token may not change this setting: give it Zone → Zone Settings → Edit' : text);
-  }
-}
+// Workflow steps.
 
 FilePilotAPI.registerStep('purge', async (params, ctx) => {
   const zone = await findZone(String(params.zone || ''));
@@ -712,7 +822,7 @@ FilePilotAPI.registerStep('purge', async (params, ctx) => {
     const urls = lines.filter(isUrl);
     if (!urls.length) throw new Error('No addresses to clear: they start with https://');
     await clearSet(zone, folders ? [] : urls, folders ? urls : [], opts, (done, total, text) => ctx.progress(done, total, text || `Clearing on ${zone.name}`));
-    const what = plural(urls.length, folders ? 'folder' : 'address');
+    const what = plural(urls.length, folders ? 'folder' : 'address', folders ? 'folders' : 'addresses');
     await remember(zone, what, 'Workflow');
     return { message: `Cleared ${what} on ${zone.name}`, details: urls };
   }
@@ -779,13 +889,19 @@ FilePilotAPI.registerStep('check-cache', async (params, ctx) => {
   /** @type {{ text: string, status: 'ok' | 'warn' | 'error' }[]} */
   const details = [];
   for (const [i, url] of urls.entries()) {
-    await ctx.progress(i, urls.length, url);
-    const res = await FilePilotAPI.http(url, { method: 'HEAD', headers: { 'User-Agent': 'FilePilot cache check' } });
-    const v = cacheVerdict(res.headers);
-    if (!v.cached) notCached++;
-    details.push({ text: `${url}: ${v.text}`, status: v.status });
+    if (!(await ctx.progress(i, urls.length, url))) break;
+    try {
+      const res = await FilePilotAPI.http(url, { method: 'HEAD', headers: { 'User-Agent': 'FilePilot cache check' } });
+      const v = cacheVerdict(res.headers);
+      if (!v.cached) notCached++;
+      details.push({ text: `${url}: ${res.status >= 400 ? `the site answered ${res.status}. ` : ''}${v.text}`, status: res.status >= 400 ? 'error' : v.status });
+    } catch (e) {
+      // An address that does not answer: said, and the others are still checked.
+      notCached++;
+      details.push({ text: `${url}: ${e instanceof Error ? e.message : String(e)}`, status: 'error' });
+    }
   }
-  const message = notCached ? `${plural(notCached, 'address')} not cached, of ${urls.length}` : `All ${urls.length} cached`;
+  const message = notCached ? `${plural(notCached, 'address', 'addresses')} not cached, of ${details.length}` : `All ${details.length} cached`;
   return { message, details, status: notCached && params.strict ? 'error' : undefined };
 });
 
@@ -854,85 +970,9 @@ FilePilotAPI.registerStep('folder-cache', async (params) => {
   }
 });
 
-// ── Right-click: clear these files and folders ────────────────────────────
+// ── plugins/cloudflare/src/commands.js ────────────────────────────────────────
 
-/**
- * Where each chosen file is: its site and address, the host no token
- * reaches (`missing`), or neither.
- */
-async function locateAll(/** @type {any[]} */ chosen, /** @type {Zone[]} */ zones, /** @type {string} */ conn, /** @type {{ url: string, root: string } | null} */ website) {
-  /** @type {Learned[]} */
-  const learned = await readJson('folders', []);
-  // Version 1.0 kept one website address and server folder, for any server.
-  const [oldSite, oldRoot] = [await setting('site'), await setting('root')];
-  return chosen.map((f) => {
-    // 1. The connection's website (FilePilot gave the file its address; a website set just now applies here).
-    const url = website ? urlOf(website.url, website.root, f.path) : f.url;
-    if (url) {
-      const zone = zoneForHost(zones, hostOf(url));
-      return zone ? { f, zone, url } : { f, missing: hostOf(url) };
-    }
-    // 2. The site's name in the path; 3. a folder learned before.
-    const found = fromPath(zones, f.path) || fromLearned(learned, zones, conn, f.path);
-    if (found) return { f, zone: found.zone, url: found.url };
-    const old = oldSite ? urlOf(oldSite, oldRoot, f.path) : null;
-    const oldZone = old ? zoneForHost(zones, hostOf(old)) : null;
-    return old && oldZone ? { f, zone: oldZone, url: old } : { f };
-  });
-}
-
-/**
- * Each chosen file's site and web address: found by itself, else asked once
- * (the connection's website, or which site a folder is). Null when the
- * person cancels.
- */
-async function resolveChosen(/** @type {any} */ ctx, /** @type {Zone[]} */ zones, /** @type {string} */ submit) {
-  const chosen = ctx.files;
-  const conn = ctx.connection ? ctx.connection.id || ctx.connection.name : 'local';
-  /** @type {{ url: string, root: string } | null} */
-  let website = null;
-  let located = await locateAll(chosen, zones, conn, website);
-  const first = located.find((l) => !l.zone && !l.missing);
-  if (first) {
-    const f = first.f;
-    const lower = norm(f.path).toLowerCase();
-    const guess = zones.find((z) => lower.includes(z.name.toLowerCase()));
-    const root = guessRoot(f.path, guess ? guess.name : '', f.isDir);
-    if (ctx.connection && !ctx.connection.website) {
-      // The connection has no website yet: FilePilot asks for it and saves it in the connection.
-      website = await ctx.askWebsite({ url: guess ? `https://${guess.name}` : '', root });
-      if (!website) return null;
-    } else {
-      // This computer, or a folder outside the connection's website: which site is it?
-      const rest = norm(f.path).slice(root === '/' ? 0 : root.length) || '/';
-      const answer = await ctx.ask({
-        title: `Which site is ${f.isDir ? 'this folder' : 'this file'} on?`,
-        message: `FilePilot remembers it for this folder and the folders inside it${ctx.server ? ` on ${ctx.server}` : ''}.`,
-        submit,
-        fields: [
-          { key: 'zone', label: 'Site', type: 'select', options: zones.map((z) => ({ value: z.id, label: z.name })), default: (guess || zones[0]).id },
-          { key: 'address', label: 'Website address', placeholder: 'https://example.com', help: 'Where visitors open the site.', default: guess ? `https://${guess.name}` : '', required: true },
-          {
-            key: 'root',
-            label: 'Server folder of the site',
-            help: `The folder served at the website address (its index.html or index.php is here). With this folder, ${f.name} is at ${guess ? `https://${guess.name}` : 'the website address'}${rest}.`,
-            default: root,
-            required: true,
-          },
-        ],
-      });
-      if (!answer) return null;
-      const address = String(answer.address || '').trim().replace(/\/+$/, '');
-      if (!/^https?:\/\/[^/\s]+/i.test(address)) throw new Error('The website address starts with https://');
-      /** @type {Learned[]} */
-      const learned = await readJson('folders', []);
-      const entry = { conn, server: ctx.server, root: norm(String(answer.root || '')) || '/', address, zoneId: String(answer.zone) };
-      await FilePilotAPI.saveSetting('folders', JSON.stringify([...learned.filter((l) => !(l.conn === conn && l.root === entry.root)), entry]));
-    }
-    located = await locateAll(chosen, zones, conn, website);
-  }
-  return located;
-}
+// Right-click and command palette: clear these files and folders, is it cached, clear a whole site.
 
 FilePilotAPI.registerCommand('purge-files', async (ctx) => {
   const chosen = ctx.files;
@@ -1034,7 +1074,28 @@ FilePilotAPI.registerCommand('cache-status', async (ctx) => {
   };
 });
 
-// ── After changes on servers: clear the sites that ask for it ─────────────
+// ── Command palette: clear a whole site ───────────────────────────────────
+
+FilePilotAPI.registerCommand('purge-site', async (ctx) => {
+  const zones = await listZones();
+  if (!zones.length) throw new Error('Your tokens reach no sites: give them access to your sites in Cloudflare');
+  const main = await setting('zone');
+  const answer = await ctx.ask({
+    title: 'Clear everything Cloudflare keeps?',
+    message: 'Visitors get fresh copies of every file. The first visits after this are slower, while Cloudflare fills its cache again.',
+    submit: 'Clear everything',
+    fields: [{ key: 'zone', label: 'Site', type: 'select', options: zones.map((z) => ({ value: z.id, label: z.name })), default: main || zones[0].id }],
+  });
+  if (!answer) return;
+  const zone = await findZone(String(answer.zone));
+  await purgeEverything(zone);
+  await remember(zone, 'Everything', 'Command palette');
+  return `Cleared everything Cloudflare keeps for ${zone.name}`;
+});
+
+// ── plugins/cloudflare/src/auto-clear.js ──────────────────────────────────────
+
+// After changes on servers: clear the sites that ask for it; a token that stops working, said once.
 
 /**
  * Files changed on servers (uploaded, deleted, renamed, back from the bin):
@@ -1071,14 +1132,23 @@ FilePilotAPI.onChange(async (changes) => {
   if (!groups.size) return;
   /** @type {string[]} */
   const said = [];
+  /** @type {string[]} */
+  const failed = [];
   for (const g of groups.values()) {
-    await clearSet(g.zone, g.files, g.folders, await siteOptions(g.zone.id));
+    // One site that cannot be cleared does not keep the others from it.
+    try {
+      await clearSet(g.zone, g.files, g.folders, await siteOptions(g.zone.id));
+    } catch (e) {
+      failed.push(`${g.zone.name}: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
     const what = [g.files.length && plural(g.files.length, 'file'), g.folders.length && !g.kinds.has('rename') && plural(g.folders.length, 'folder')].filter(Boolean).join(' and ') || plural(g.folders.length, 'item');
     const how = [...g.kinds].map((k) => ({ upload: 'upload', delete: 'delete', rename: 'rename', restore: 'restore' })[k] || k).join(', ');
     await remember(g.zone, what, `After ${how}${g.via.size ? ` · ${[...g.via].join(', ')}` : ''}`);
     said.push(`${what} on ${g.zone.name}`);
   }
-  return `cleared ${said.join(', ')} after your changes`;
+  if (failed.length && !said.length) throw new Error(`Not cleared after your changes: ${failed.join('; ')}`);
+  return `cleared ${said.join(', ')} after your changes${failed.length ? `; not cleared: ${failed.join('; ')}` : ''}`;
 });
 
 // ── A token that stops working: said once, soon after FilePilot starts ────
@@ -1095,33 +1165,21 @@ const tokenCheck = typeof setTimeout === 'function' ? setTimeout(async () => {
 // (Never keeps a test run waiting.)
 if (tokenCheck && typeof (/** @type {any} */ (tokenCheck)).unref === 'function') /** @type {any} */ (tokenCheck).unref();
 
-// ── Command palette: clear a whole site ───────────────────────────────────
+// ── shared/html.js (esc, icon) ────────────────────────────────────────────────
 
-FilePilotAPI.registerCommand('purge-site', async (ctx) => {
-  const zones = await listZones();
-  if (!zones.length) throw new Error('Your tokens reach no sites: give them access to your sites in Cloudflare');
-  const main = await setting('zone');
-  const answer = await ctx.ask({
-    title: 'Clear everything Cloudflare keeps?',
-    message: 'Visitors get fresh copies of every file. The first visits after this are slower, while Cloudflare fills its cache again.',
-    submit: 'Clear everything',
-    fields: [{ key: 'zone', label: 'Site', type: 'select', options: zones.map((z) => ({ value: z.id, label: z.name })), default: main || zones[0].id }],
-  });
-  if (!answer) return;
-  const zone = await findZone(String(answer.zone));
-  await purgeEverything(zone);
-  await remember(zone, 'Everything', 'Command palette');
-  return `Cleared everything Cloudflare keeps for ${zone.name}`;
-});
+// Writing the HTML of panels, side panels and previews.
 
-// ── The panel ─────────────────────────────────────────────────────────────
+/** Text made safe inside HTML, also inside an attribute's quotes. */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
 
-const esc = (/** @type {unknown} */ s) =>
-  String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** One of FilePilot's icons, by its Lucide name (e.g. "RefreshCw"). */
+const icon = (name) => `<i data-icon="${name}"></i>`;
+
+// ── plugins/cloudflare/src/panel.js ───────────────────────────────────────────
+
+// The panel: the list of sites, a site's page (clear, settings, activity), the tokens; a table when it is wide.
 
 /** What the panel shows: the list, a site, the tokens. */
 let view = /** @type {'list' | 'site' | 'tokens'} */ ('list');
@@ -1145,8 +1203,6 @@ let statsState = null;
 let settingsFor = '';
 /** The site page's tab. */
 let siteTab = /** @type {'clear' | 'settings' | 'activity'} */ ('clear');
-
-const icon = (/** @type {string} */ name) => `<i data-icon="${name}"></i>`;
 const say = () =>
   notice
     ? `<div class="fp-notice ${notice.kind}">${icon(notice.kind === 'error' ? 'CircleAlert' : notice.kind === 'ok' ? 'CircleCheck' : 'Info')}<div>${esc(notice.text)}</div></div>`
@@ -1158,16 +1214,6 @@ function stateOf(/** @type {Zone} */ z) {
   if (z.paused) return { dot: '', text: 'Paused in Cloudflare', badge: '<span class="fp-badge">Paused</span>' };
   if (z.status !== 'active') return { dot: 'warn', text: 'Not live on Cloudflare yet', badge: '<span class="fp-badge warn">Not live yet</span>' };
   return { dot: 'ok', text: 'Active', badge: '<span class="fp-badge ok"><span class="fp-dot ok"></span> Active</span>' };
-}
-
-/** A zone setting's value, or '' when the token may not read it. */
-async function zoneSetting(/** @type {Zone} */ zone, /** @type {string} */ name) {
-  try {
-    const r = await cf(zone.accountId, `/zones/${zone.id}/settings/${name}`);
-    return r && r.value !== undefined && r.value !== null ? String(r.value) : '';
-  } catch (_) {
-    return '';
-  }
 }
 
 /** Everything a site's page shows from Cloudflare, read at once. */
@@ -1537,7 +1583,7 @@ FilePilotAPI.registerPanel('sites', {
           const skipped = lines.length - urls.length;
           if (!urls.length) throw new Error('No addresses to clear: they start with https://');
           await clearSet(zone, folders ? [] : urls, folders ? urls : [], await siteOptions(zone.id));
-          const what = plural(urls.length, folders ? 'folder' : 'address');
+          const what = plural(urls.length, folders ? 'folder' : 'address', folders ? 'folders' : 'addresses');
           await remember(zone, what, 'Cloudflare panel');
           notice = { kind: 'ok', text: `Cleared ${what}${skipped ? `; left out ${skipped} line(s) that are not addresses` : ''}` };
         } else if (action === 'dev-on' || action === 'dev-off') {
@@ -1597,6 +1643,64 @@ FilePilotAPI.registerPanel('sites', {
       };
     }
   },
+});
+
+// ── plugins/cloudflare/src/main.js ────────────────────────────────────────────
+
+// Cloudflare for FilePilot: clear Cloudflare's cache after you upload, for
+// all your sites, in one or several Cloudflare accounts.
+//
+// Which site a file belongs to, in this order:
+//   1. its connection's website (connection settings → Website), which FilePilot
+//      turns into the file's web address;
+//   2. the site's name in its path (…/domains/example.com/public_html/…);
+//   3. a folder learned earlier on that connection;
+//   4. else it asks: the connection's website (saved there by FilePilot), or,
+//      when the connection already has another website, the site of that folder.
+//
+// The panel: a list of sites and a page per site in the side bar; a table of
+// all sites when it is wide (opened in a tab).
+
+FilePilotAPI.registerSetting('token', {
+  label: 'API token',
+  type: 'password',
+  required: true,
+  group: 'Account',
+  placeholder: 'Paste your Cloudflare API token',
+  help: 'A custom token with Zone → Zone → Read and Zone → Cache Purge → Purge, for the sites you want. Optional: Zone → Zone Settings → Edit (pause caching, Under attack, Always Online, browser cache), Zone → Analytics → Read (traffic), Zone → Cache Rules → Edit (cache everything in a folder). More accounts: the Cloudflare panel → Tokens.',
+  link: { label: 'Create a token', url: TOKEN_PAGE },
+});
+FilePilotAPI.registerSetting('zone', {
+  label: 'Main site',
+  type: 'select',
+  group: 'Account',
+  help: 'Used by workflow steps that name no site.',
+  options: async () => (await listZones()).map((z) => ({ value: z.id, label: z.name })),
+});
+
+// ── Test settings ─────────────────────────────────────────────────────────
+
+FilePilotAPI.registerCheck(async () => {
+  const list = await accounts();
+  if (!list.length) return { ok: false, message: 'No API token yet', details: ['Paste a token above, or in the Cloudflare panel.'] };
+  const { zones, problems } = await loadZones(true);
+  /** @type {string[]} */
+  const details = [];
+  for (const a of list) {
+    const p = problems.find((x) => x.account.id === a.id);
+    const n = zones.filter((z) => z.accountId === a.id).length;
+    details.push(p ? `${a.label}: ${p.message}` : `${a.label}: ${plural(n, 'site')}`);
+  }
+  if (problems.length) {
+    return { ok: false, message: problems.length === list.length ? (list.length === 1 ? problems[0].message : 'No token works') : `${plural(problems.length, 'token')} of ${list.length} do not work`, details };
+  }
+  if (!zones.length) return { ok: false, message: 'The token works but reaches no sites', details: [...details, 'In Cloudflare, edit the token: Zone Resources → Include → your sites (or All zones).'] };
+  const pending = zones.filter((z) => z.status !== 'active').length;
+  return {
+    ok: true,
+    message: `Connected: ${plural(zones.length, 'site')}${list.length > 1 ? ` in ${list.length} accounts` : ''}${pending ? `, ${pending} not live on Cloudflare yet` : ''}`,
+    details,
+  };
 });
 
 // For the tests (not used by FilePilot).

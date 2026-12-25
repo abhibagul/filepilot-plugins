@@ -1,8 +1,10 @@
-// PuTTY connector: open PuTTY (or KiTTY) on the server you are on, signed in
-// and in the folder you chose. FilePilot starts PuTTY itself: the password
-// goes in a file only you can read (-pwfile), the key as a .ppk file (a
-// converted copy when the connection's key is an OpenSSH one), and the host
-// key FilePilot already trusts is passed with -hostkey, so PuTTY does not ask.
+// PuTTY connector: built by scripts/bundle.mjs from plugins/putty/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
+
+// ── plugins/putty/src/putty.js ────────────────────────────────────────────────
+
+// Finding PuTTY (or KiTTY) and what to start it with.
 
 const WINDOWS_PLACES = [
   '%ProgramFiles%\\PuTTY\\putty.exe',
@@ -11,34 +13,6 @@ const WINDOWS_PLACES = [
   '%USERPROFILE%\\scoop\\apps\\putty\\current\\putty.exe',
   '%ProgramData%\\chocolatey\\bin\\putty.exe',
 ];
-
-FilePilotAPI.registerSetting('program', {
-  label: 'PuTTY program',
-  type: 'program',
-  group: 'PuTTY',
-  placeholder: 'Found by itself',
-  help: 'Leave empty to use the PuTTY that is installed. KiTTY (kitty.exe) works too.',
-});
-FilePilotAPI.registerSetting('session', {
-  label: 'Start from a saved PuTTY session',
-  group: 'PuTTY',
-  placeholder: 'e.g. Default Settings',
-  help: 'Its colours, font and window size are used; the server, user and folder come from FilePilot.',
-});
-FilePilotAPI.registerSetting('password', {
-  label: 'Hand over the password',
-  type: 'boolean',
-  default: true,
-  group: 'Signing in',
-  help: 'In a file only you can read, deleted after a minute (PuTTY 0.77 or newer). Off: PuTTY asks for it. Keys are always handed over.',
-});
-FilePilotAPI.registerSetting('hostKey', {
-  label: 'Use the host key FilePilot trusts',
-  type: 'boolean',
-  default: true,
-  group: 'Signing in',
-  help: 'PuTTY then accepts only that key, without asking.',
-});
 
 // ── Helpers (exported for tests) ──────────────────────────────────────────
 
@@ -102,9 +76,45 @@ async function findPutty(find, platform) {
 function details(ctx) {
   const d = ctx.connection && ctx.connection.details;
   if (!d) throw new Error('Open an SFTP connection first: PuTTY connects to the server you are on.');
-  if (d.protocol !== 'sftp') throw new Error(`PuTTY needs an SSH (SFTP) connection; ${ctx.connection.name} is ${d.protocol.toUpperCase()}.`);
+  if (d.protocol !== 'sftp') throw new Error(`PuTTY needs an SSH (SFTP) connection; ${ctx.connection.name} is ${String(d.protocol || 'not SSH').toUpperCase()}.`);
   return d;
 }
+
+// ── plugins/putty/src/main.js ─────────────────────────────────────────────────
+
+// PuTTY connector: open PuTTY (or KiTTY) on the server you are on, signed in
+// and in the folder you chose. FilePilot starts PuTTY itself: the password
+// goes in a file only you can read (-pwfile), the key as a .ppk file (a
+// converted copy when the connection's key is an OpenSSH one), and the host
+// key FilePilot already trusts is passed with -hostkey, so PuTTY does not ask.
+
+FilePilotAPI.registerSetting('program', {
+  label: 'PuTTY program',
+  type: 'program',
+  group: 'PuTTY',
+  placeholder: 'Found by itself',
+  help: 'Leave empty to use the PuTTY that is installed. KiTTY (kitty.exe) works too.',
+});
+FilePilotAPI.registerSetting('session', {
+  label: 'Start from a saved PuTTY session',
+  group: 'PuTTY',
+  placeholder: 'e.g. Default Settings',
+  help: 'Its colours, font and window size are used; the server, user and folder come from FilePilot.',
+});
+FilePilotAPI.registerSetting('password', {
+  label: 'Hand over the password',
+  type: 'boolean',
+  default: true,
+  group: 'Signing in',
+  help: 'In a file only you can read, deleted after a minute (PuTTY 0.77 or newer). Off: PuTTY asks for it. Keys are always handed over.',
+});
+FilePilotAPI.registerSetting('hostKey', {
+  label: 'Use the host key FilePilot trusts',
+  type: 'boolean',
+  default: true,
+  group: 'Signing in',
+  help: 'PuTTY then accepts only that key, without asking.',
+});
 
 // ── Commands ──────────────────────────────────────────────────────────────
 
@@ -129,16 +139,17 @@ async function open(ctx, file) {
   }
   const folder = folderOf(file);
   const kitty = isKitty(putty.path);
+  const password = truthy(await FilePilotAPI.getSetting('password'), true);
   const args = puttyArgs(d, {
     folder,
     session: ((await FilePilotAPI.getSetting('session')) || '').trim(),
-    password: truthy(await FilePilotAPI.getSetting('password'), true),
+    password,
     hostKey: truthy(await FilePilotAPI.getSetting('hostKey'), true),
     kitty,
   });
   await ctx.launch(putty.path, args);
   const who = `${d.user ? `${d.user}@` : ''}${d.host}`;
-  const asks = d.auth !== 'key' && (!d.hasPassword || kitty || !truthy(await FilePilotAPI.getSetting('password'), true));
+  const asks = d.auth !== 'key' && (!d.hasPassword || kitty || !password);
   return `${kitty ? 'KiTTY' : 'PuTTY'} opened for ${who}${folder ? ` in ${folder}` : ''}${asks ? ' (type the password when it asks)' : ''}`;
 }
 

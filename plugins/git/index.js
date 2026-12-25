@@ -1,17 +1,16 @@
-// Git - FilePilot: the history of Git folders, on this computer and on SFTP
-// servers. A bar above the file list (branch, ahead/behind, changes, last
-// commit), a side panel of recent commits, a History tab (search, the files
-// a commit changed, compare before and after), the history of a single file,
-// and links to the commit on GitHub, GitLab, Bitbucket and others.
+// Git - FilePilot: built by scripts/bundle.mjs from plugins/git/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
+
+// ── plugins/git/src/parse.js ──────────────────────────────────────────────────
+
+// Reading what git prints: status, log, the files of a commit, branches; links to the web host.
 
 const SEP = '\x1f';
 const PAGE = 60;
 
-// ── Helpers (exported for tests) ──────────────────────────────────────────
-
-const esc = (/** @type {unknown} */ s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
-const icon = (/** @type {string} */ name) => `<i data-icon="${name}"></i>`;
+/** An address's user and password (https://user:token@host/…) left out of what is shown: git's errors quote the remote. */
+const hideCredentials = (/** @type {string} */ text) => String(text || '').replace(/(\b[a-z][\w+.-]*:\/\/)[^\s/@]+@/gi, '$1***@');
 
 /** "3 hours ago" from a Unix time. */
 function ago(/** @type {number} */ seconds, now = Date.now()) {
@@ -35,7 +34,8 @@ function ago(/** @type {number} */ seconds, now = Date.now()) {
 function parseStatus(/** @type {string} */ text) {
   const lines = String(text || '').split('\n').filter(Boolean);
   const head = lines[0] && lines[0].startsWith('## ') ? lines[0].slice(3) : '';
-  const m = /^(?:No commits yet on )?([^.\s]+)(?:\.\.\.(\S+))?(?: \[([^\]]*)\])?/.exec(head);
+  // A branch name may hold dots (release-0.9), never two in a row: "..." ends it.
+  const m = /^(?:No commits yet on )?((?:[^.\s]|\.(?!\.))+)(?:\.\.\.(\S+))?(?: \[([^\]]*)\])?/.exec(head);
   const tracking = (m && m[3]) || '';
   const n = (/** @type {string} */ word) => Number((new RegExp(`${word} (\\d+)`).exec(tracking) || [])[1] || 0);
   const changes = lines.slice(head ? 1 : 0);
@@ -132,81 +132,37 @@ function relative(/** @type {string} */ root, /** @type {string} */ path) {
 const STATUS_TEXT = { A: 'Added', M: 'Changed', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed' };
 const STATUS_KIND = { A: 'ok', M: 'info', D: 'error', R: 'warn', C: 'warn', T: 'info' };
 
-// ── Git calls ────────────────────────────────────────────────────────────
-
-/** git, failing with git's own words. */
-async function run(ctx, /** @type {string[]} */ args, options) {
-  const r = await ctx.git(args, options);
-  if (r.code !== 0) throw new Error((r.stderr || r.stdout || `git ${args[0]} failed`).trim().split('\n').slice(-2).join(' '));
-  return r.stdout;
-}
-
-/** Remote web pages by repository root (asked once). */
-const webCache = new Map();
-async function web(ctx) {
-  const key = `${ctx.folder.server || ''}|${ctx.folder.root}`;
-  if (!webCache.has(key)) {
-    const r = await ctx.git(['remote', 'get-url', 'origin']).catch(() => null);
-    webCache.set(key, r && r.code === 0 ? webOf(r.stdout) : null);
-  }
-  return webCache.get(key);
-}
-
-const LOG_FORMAT = ['%H', '%h', '%an', '%ae', '%at', '%D', '%s'].join('%x1f');
-
-async function commits(ctx, { limit = PAGE, path = '', query = '', author = '', follow = false } = {}) {
-  const args = ['log', `-n`, String(limit), `--format=${LOG_FORMAT}`];
-  if (query) args.push(`--grep=${query}`, '-i');
-  if (author) args.push(`--author=${author}`);
-  // --follow (through renames) works for one file only.
-  if (path) args.push(...(follow ? ['--follow'] : []), '--', path);
-  const r = await ctx.git(args);
-  // An empty repository has no history yet: not an error.
-  if (r.code !== 0) {
-    if (/does not have any commits|bad default revision/.test(r.stderr)) return [];
-    throw new Error(r.stderr.trim() || 'git log failed');
-  }
-  return parseLog(r.stdout);
-}
-
-async function commitDetail(ctx, /** @type {string} */ hash) {
-  const head = await run(ctx, ['show', '--no-patch', `--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%B`, hash]);
-  const [full, parents, author, email, at, refs, ...body] = head.split(SEP);
-  const [nameStatus, numstat] = await Promise.all([
-    run(ctx, ['show', '--format=', '--name-status', '-M', hash]),
-    run(ctx, ['show', '--format=', '--numstat', '-M', hash]),
-  ]);
-  return {
-    hash: full.trim(),
-    parents: parents.trim() ? parents.trim().split(' ') : [],
-    author,
-    email,
-    at: Number(at) || 0,
-    refs: refs ? refs.split(', ').map((r) => r.replace(/^HEAD -> /, '').replace(/^tag: /, '')).filter((r) => r && r !== 'HEAD') : [],
-    message: body.join(SEP).trim(),
-    files: parseFiles(nameStatus, numstat),
-  };
-}
-
-/** A file's text at a commit ("" when it did not exist then). */
-async function textAt(ctx, /** @type {string} */ hash, /** @type {string} */ path) {
-  const r = await ctx.git(['show', `${hash}:${path}`]);
-  return r.code === 0 ? r.stdout : '';
-}
-
-/** Uncommitted files from `git status --porcelain=v1` (after its "## branch" line). */
+/**
+ * Uncommitted files from `git status --porcelain=v1` (after its "## branch" line). With -z (names as they are,
+ * not quoted, so "café.txt" stays itself): entries end with NUL, and a rename's old name is the entry after it.
+ */
 function parseChanges(/** @type {string} */ text) {
-  return String(text || '')
+  const t = String(text || '');
+  const one = (/** @type {string} */ x, /** @type {string} */ y, /** @type {string} */ path, /** @type {string} */ from) => ({
+    code: x === '?' ? '?' : /U/.test(x + y) || (x === 'A' && y === 'A') || (x === 'D' && y === 'D') ? 'U' : y !== ' ' ? y : x,
+    staged: x !== ' ' && x !== '?',
+    path,
+    from,
+  });
+  if (t.includes('\0')) {
+    const parts = t.split('\0');
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const l = parts[i];
+      if (!l || l.startsWith('## ')) continue;
+      const path = l.slice(3);
+      out.push(one(l[0], l[1], path, /[RC]/.test(l[0] + l[1]) ? parts[++i] || path : path));
+    }
+    return out;
+  }
+  return t
     .split('\n')
     .filter((l) => l && !l.startsWith('## '))
     .map((l) => {
-      const x = l[0];
-      const y = l[1];
       const rest = l.slice(3);
       const [from, to] = rest.includes(' -> ') ? rest.split(' -> ') : [rest, rest];
       const unq = (/** @type {string} */ p) => p.replace(/^"(.*)"$/, '$1');
-      const code = x === '?' ? '?' : /U/.test(x + y) || (x === 'A' && y === 'A') || (x === 'D' && y === 'D') ? 'U' : y !== ' ' ? y : x;
-      return { code, staged: x !== ' ' && x !== '?', path: unq(to), from: unq(from) };
+      return one(l[0], l[1], unq(to), unq(from));
     });
 }
 
@@ -236,6 +192,105 @@ const FORMAT_BRANCH = ['%(refname)', '%(refname:short)', '%(objectname:short)', 
 const CHANGE_TEXT = { M: 'Changed', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', '?': 'New, not tracked', U: 'In conflict', T: 'Type changed' };
 const CHANGE_KIND = { M: 'info', A: 'ok', D: 'error', R: 'warn', C: 'warn', '?': '', U: 'error', T: 'info' };
 
+// ── shared/html.js (esc, icon) ────────────────────────────────────────────────
+
+// Writing the HTML of panels, side panels and previews.
+
+/** Text made safe inside HTML, also inside an attribute's quotes. */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+/** One of FilePilot's icons, by its Lucide name (e.g. "RefreshCw"). */
+const icon = (name) => `<i data-icon="${name}"></i>`;
+
+// ── plugins/git/src/git.js ────────────────────────────────────────────────────
+
+// Running git in the folder the panel or step is about.
+
+/** git's own words, its last lines, without the password or token of an address in them. */
+const gitSaid = (/** @type {{ stderr?: string, stdout?: string }} */ r, lines = 2) => hideCredentials(String(r.stderr || r.stdout || '').trim().split('\n').slice(-lines).join(' '));
+
+/** git, failing with git's own words. */
+async function run(ctx, /** @type {string[]} */ args, options) {
+  const r = await ctx.git(args, options);
+  if (r.code !== 0) throw new Error(gitSaid(r) || `git ${args[0]} failed`);
+  return r.stdout;
+}
+
+/** Remote web pages by repository root (asked once). */
+const webCache = new Map();
+async function web(ctx) {
+  const key = `${ctx.folder.server || ''}|${ctx.folder.root}`;
+  if (!webCache.has(key)) {
+    const r = await ctx.git(['remote', 'get-url', 'origin']).catch(() => null);
+    webCache.set(key, r && r.code === 0 ? webOf(r.stdout) : null);
+  }
+  return webCache.get(key);
+}
+
+const LOG_FORMAT = ['%H', '%h', '%an', '%ae', '%at', '%D', '%s'].join('%x1f');
+
+async function commits(ctx, { limit = PAGE, path = '', query = '', author = '', follow = false } = {}) {
+  const args = ['log', `-n`, String(limit), `--format=${LOG_FORMAT}`];
+  if (query) args.push(`--grep=${query}`, '-i');
+  if (author) args.push(`--author=${author}`);
+  // --follow (through renames) works for one file only.
+  if (path) args.push(...(follow ? ['--follow'] : []), '--', path);
+  const r = await ctx.git(args);
+  // An empty repository has no history yet: not an error.
+  if (r.code !== 0) {
+    if (/does not have any commits|bad default revision/.test(r.stderr)) return [];
+    throw new Error(gitSaid(r, 3) || 'git log failed');
+  }
+  return parseLog(r.stdout);
+}
+
+/** Commits already read, by repository and full id (a commit never changes); the last few only. */
+const details = new Map();
+
+/** A commit's message and files: one `git show` (--raw for the status of each file, --numstat for its lines). */
+async function commitDetail(ctx, /** @type {string} */ hash) {
+  if (String(hash).startsWith('-')) throw new Error(`Not a commit: ${hash}`);
+  const key = `${ctx.folder.server || ''}|${ctx.folder.root}|${hash}`;
+  if (details.has(key)) return details.get(key);
+  const out = await run(ctx, ['show', '--raw', '--numstat', '-M', `--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%B%x1e`, hash]);
+  const cut = out.indexOf('\x1e');
+  const [full, parents, author, email, at, refs, ...body] = out.slice(0, cut < 0 ? out.length : cut).split(SEP);
+  const lines = cut < 0 ? [] : out.slice(cut + 1).split('\n').filter(Boolean);
+  // ":100644 100644 abc def R096\tfrom\tto" (merges: "::…") → "R096\tfrom\tto", as --name-status prints it.
+  const nameStatus = lines
+    .filter((l) => l.startsWith(':'))
+    .map((l) => {
+      const [meta, ...paths] = l.split('\t');
+      return [meta.split(' ').pop(), ...paths].join('\t');
+    })
+    .join('\n');
+  const numstat = lines.filter((l) => !l.startsWith(':')).join('\n');
+  const d = {
+    hash: full.trim(),
+    parents: parents.trim() ? parents.trim().split(' ') : [],
+    author,
+    email,
+    at: Number(at) || 0,
+    refs: refs ? refs.split(', ').map((r) => r.replace(/^HEAD -> /, '').replace(/^tag: /, '')).filter((r) => r && r !== 'HEAD') : [],
+    message: body.join(SEP).trim(),
+    files: parseFiles(nameStatus, numstat),
+  };
+  // Only a full id names the same commit for ever (HEAD, a branch move on).
+  if (/^[0-9a-f]{40,64}$/i.test(hash)) {
+    details.set(key, d);
+    if (details.size > 40) details.delete(details.keys().next().value);
+  }
+  return d;
+}
+
+/** A file's text at a commit ("" when it did not exist then). */
+async function textAt(ctx, /** @type {string} */ hash, /** @type {string} */ path) {
+  const r = await ctx.git(['show', `${hash}:${path}`]);
+  return r.code === 0 ? r.stdout : '';
+}
+
 const nameOf = (/** @type {string} */ root) => root.split(/[\\/]/).filter(Boolean).pop() || root;
 const joinPath = (/** @type {string} */ root, /** @type {string} */ rel) => `${String(root).replace(/[\\/]+$/, '')}/${rel}`;
 const historyTitle = (ctx) => `History · ${nameOf(ctx.folder.root)}`;
@@ -249,7 +304,9 @@ async function pull(ctx, options) {
   return { before, after, count };
 }
 
-// ── The bar ──────────────────────────────────────────────────────────────
+// ── plugins/git/src/bar.js ────────────────────────────────────────────────────
+
+// The bar above the files of a Git folder: branch, ahead and behind, changes, the last commit.
 
 FilePilotAPI.registerFolderView('bar', {
   render: async (ctx) => {
@@ -260,7 +317,7 @@ FilePilotAPI.registerFolderView('bar', {
     ]);
     if (st.code !== 0) {
       const missing = /not found|is not installed/i.test(st.stderr);
-      return `<div class="fp-row fp-small">${icon('GitBranch')}<span class="fp-muted">${missing ? 'Git is not installed here, so its history cannot be shown.' : esc(st.stderr.trim().split('\n')[0] || 'Git could not read this folder')}</span></div>`;
+      return `<div class="fp-row fp-small">${icon('GitBranch')}<span class="fp-muted">${missing ? 'Git is not installed here, so its history cannot be shown.' : esc(hideCredentials(st.stderr.trim().split('\n')[0]) || 'Git could not read this folder')}</span></div>`;
     }
     const s = parseStatus(st.stdout);
     const last = parseLog(lastR.stdout)[0];
@@ -307,7 +364,9 @@ FilePilotAPI.registerFolderView('bar', {
   },
 });
 
-// ── The side panel: recent commits of the repository you are in ─────────
+// ── plugins/git/src/side-panel.js ─────────────────────────────────────────────
+
+// The side panel: recent commits of the repository you are in.
 
 FilePilotAPI.registerPanel('commits', {
   title: 'Git',
@@ -339,7 +398,9 @@ FilePilotAPI.registerPanel('commits', {
   },
 });
 
-// ── The History tab: commits, uncommitted changes, branches ─────────────
+// ── plugins/git/src/history.js ────────────────────────────────────────────────
+
+// The History tab: commits, uncommitted changes, branches.
 
 /** What each History tab shows now (by repository and its tab's state). */
 const views = new Map();
@@ -421,7 +482,7 @@ async function commitsView(ctx, v, w) {
 }
 
 async function changesView(ctx) {
-  const st = await ctx.git(['status', '-b', '--porcelain=v1', '--untracked-files=all']);
+  const st = await ctx.git(['status', '-b', '--porcelain=v1', '-z', '--untracked-files=all']);
   const list = parseChanges(st.stdout);
   const onServer = !!ctx.folder.server;
   if (!list.length) return `<div class="fp-empty">${icon('CircleCheck')}<h2>Nothing uncommitted</h2><p>Every file is as in the last commit.</p></div>`;
@@ -500,7 +561,7 @@ FilePilotAPI.registerPanel('history', {
       v.commit = '';
     } else if (action === 'fetch') {
       const r = await ctx.git(['fetch', '--quiet', '--prune']);
-      if (r.code !== 0) say('error', r.stderr.trim() || 'git fetch did not work');
+      if (r.code !== 0) say('error', gitSaid(r, 3) || 'git fetch did not work');
     } else if (action === 'pull') {
       await pull(ctx)
         .then((r) => {
@@ -530,7 +591,7 @@ FilePilotAPI.registerPanel('history', {
       });
       return false;
     } else if (action.startsWith('wdiff:')) {
-      const st = await ctx.git(['status', '-b', '--porcelain=v1', '--untracked-files=all']);
+      const st = await ctx.git(['status', '-b', '--porcelain=v1', '-z', '--untracked-files=all']);
       const f = parseChanges(st.stdout)[Number(action.slice(6))];
       if (!f) return true;
       const [before, now] = await Promise.all([f.code === '?' || f.code === 'A' ? Promise.resolve('') : textAt(ctx, 'HEAD', f.from), ctx.readText(joinPath(ctx.folder.root, f.path))]);
@@ -546,12 +607,15 @@ FilePilotAPI.registerPanel('history', {
   },
 });
 
-// ── Commands on files ────────────────────────────────────────────────────
+// ── plugins/git/src/commands.js ───────────────────────────────────────────────
+
+// Commands on files: their history, and comparing them with an earlier version.
 
 /** The repository a chosen file or folder is in: { root, rel }. */
 async function repoOf(ctx) {
   const f = ctx.files[0];
-  const dir = f.isDir ? f.path : f.path.replace(/[\\/][^\\/]*$/, '') || '/';
+  // A file at a drive's root (C:\a.txt): its folder is C:\ ("C:" alone is the current folder on C).
+  const dir = f.isDir ? f.path : f.path.replace(/[\\/][^\\/]*$/, '').replace(/^([A-Za-z]:)$/, '$1\\') || '/';
   const r = await ctx.git(['rev-parse', '--show-toplevel'], { cwd: dir });
   if (r.code !== 0) throw new Error(`${f.name} is not in a Git repository`);
   const root = r.stdout.trim();
@@ -599,7 +663,9 @@ FilePilotAPI.registerCommand('compare-earlier', async (ctx) => {
   });
 });
 
-// ── Workflow steps ───────────────────────────────────────────────────────
+// ── plugins/git/src/steps.js ──────────────────────────────────────────────────
+
+// Workflow steps: pull, check, info, what changed, commit, switch, tag.
 
 /** The repository a step works in: its "repository" folder, checked. */
 async function stepRepo(params, ctx) {
@@ -616,6 +682,13 @@ async function headInfo(ctx) {
   return { hash, short, subject, author, branch: br.code === 0 ? br.stdout.trim() : '' };
 }
 
+/** A branch, tag or commit from a step's settings: git must not take it for an option. */
+function refWord(/** @type {unknown} */ value) {
+  const v = String(value || '').trim();
+  if (v.startsWith('-')) throw new Error(`Not a branch, tag or commit: ${v}`);
+  return v;
+}
+
 const dirtyList = async (ctx) => parseChanges((await ctx.git(['status', '--porcelain=v1'])).stdout);
 
 FilePilotAPI.registerStep('pull', async (params, ctx) => {
@@ -627,7 +700,7 @@ FilePilotAPI.registerStep('pull', async (params, ctx) => {
   const args = params.mode === 'merge' ? ['pull', '--no-rebase', '--no-edit'] : ['pull', '--ff-only'];
   const before = (await run(ctx, ['rev-parse', 'HEAD'])).trim();
   const r = await ctx.git(args);
-  if (r.code !== 0) return { status: 'error', message: `git pull did not work in ${where}: ${(r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ')}` };
+  if (r.code !== 0) return { status: 'error', message: `git pull did not work in ${where}: ${gitSaid(r)}` };
   const after = (await run(ctx, ['rev-parse', 'HEAD'])).trim();
   const count = before === after ? 0 : Number((await run(ctx, ['rev-list', '--count', `${before}..${after}`])).trim()) || 0;
   const message = count ? `Pulled ${count} commit${count === 1 ? '' : 's'} into ${where}: ${before.slice(0, 7)} → ${after.slice(0, 7)}` : `${where} was already up to date`;
@@ -640,7 +713,7 @@ FilePilotAPI.registerStep('check', async (params, ctx) => {
   const s = parseStatus((await ctx.git(['status', '-b', '--porcelain=v1'])).stdout);
   const head = await headInfo(ctx);
   const problems = [];
-  const wanted = String(params.branch || '').trim();
+  const wanted = refWord(params.branch);
   if (wanted && s.branch !== wanted) problems.push(`on ${s.branch || 'no branch'}, not ${wanted}`);
   if (params.dirty !== false && s.changed + s.untracked) problems.push(`${s.changed + s.untracked} uncommitted change${s.changed + s.untracked === 1 ? '' : 's'}`);
   if (params.behind !== false && s.behind) problems.push(`${s.behind} commit${s.behind === 1 ? '' : 's'} behind ${s.upstream}`);
@@ -663,7 +736,7 @@ FilePilotAPI.registerStep('info', async (params, ctx) => {
 
 FilePilotAPI.registerStep('changed', async (params, ctx) => {
   const { where } = await stepRepo(params, ctx);
-  const since = String(params.since || '').trim();
+  const since = refWord(params.since);
   if (!since) throw new Error('Since which commit, tag or branch? (e.g. v1.2.0)');
   const r = await ctx.git(['diff', '--name-status', '-M', `${since}..HEAD`]);
   if (r.code !== 0) return { status: 'error', message: `${since} is not a commit, tag or branch of ${where}` };
@@ -687,40 +760,48 @@ FilePilotAPI.registerStep('commit', async (params, ctx) => {
   const count = staged.stdout.split('\n').filter(Boolean).length;
   if (!count) return { status: 'ok', message: `Nothing to commit in ${where}` };
   const r = await ctx.git(['commit', '-m', message]);
-  if (r.code !== 0) return { status: 'error', message: `git commit did not work: ${(r.stderr || r.stdout).trim().split('\n').slice(-2).join(' ')}` };
+  if (r.code !== 0) return { status: 'error', message: `git commit did not work: ${gitSaid(r)}` };
   const head = await headInfo(ctx);
   if (params.push === true) {
     const p = await ctx.git(['push']);
-    if (p.code !== 0) return { status: 'error', message: `Committed ${head.short}, but git push did not work: ${p.stderr.trim().split('\n').slice(-2).join(' ')}`, values: { gitCommit: head.short } };
+    if (p.code !== 0) return { status: 'error', message: `Committed ${head.short}, but git push did not work: ${gitSaid(p)}`, values: { gitCommit: head.short } };
   }
   return { message: `Committed ${count} file${count === 1 ? '' : 's'} in ${where} as ${head.short}${params.push === true ? ', pushed' : ''}`, values: { gitCommit: head.short } };
 });
 
 FilePilotAPI.registerStep('checkout', async (params, ctx) => {
   const { where } = await stepRepo(params, ctx);
-  const ref = String(params.ref || '').trim();
+  const ref = refWord(params.ref);
   if (!ref) throw new Error('Which branch or tag?');
   const dirty = await dirtyList(ctx);
   if (dirty.length) return { status: 'error', message: `${dirty.length} uncommitted change${dirty.length === 1 ? '' : 's'} in ${where}: not switched` };
   const r = await ctx.git(['checkout', ref]);
-  if (r.code !== 0) return { status: 'error', message: `Could not switch ${where} to ${ref}: ${(r.stderr || r.stdout).trim().split('\n').slice(-1)[0]}` };
+  if (r.code !== 0) return { status: 'error', message: `Could not switch ${where} to ${ref}: ${gitSaid(r, 1)}` };
   const head = await headInfo(ctx);
   return { message: `${where} is now at ${ref} (${head.short})`, values: { gitCommit: head.short } };
 });
 
 FilePilotAPI.registerStep('tag', async (params, ctx) => {
   const { where } = await stepRepo(params, ctx);
-  const name = String(params.name || '').trim();
+  const name = refWord(params.name);
   if (!name || /\s/.test(name)) throw new Error('A tag name without spaces is needed, e.g. deploy-{date}');
   const note = String(params.note || '').trim();
   const r = await ctx.git(note ? ['tag', '-a', name, '-m', note] : ['tag', name]);
-  if (r.code !== 0) return { status: 'error', message: `Could not tag ${where}: ${(r.stderr || r.stdout).trim().split('\n').slice(-1)[0]}` };
+  if (r.code !== 0) return { status: 'error', message: `Could not tag ${where}: ${gitSaid(r, 1)}` };
   if (params.push === true) {
     const p = await ctx.git(['push', 'origin', name]);
-    if (p.code !== 0) return { status: 'error', message: `Tagged ${name}, but pushing it did not work: ${p.stderr.trim().split('\n').slice(-1)[0]}`, values: { gitTag: name } };
+    if (p.code !== 0) return { status: 'error', message: `Tagged ${name}, but pushing it did not work: ${gitSaid(p, 1)}`, values: { gitTag: name } };
   }
   const head = await headInfo(ctx);
   return { message: `Tagged ${head.short} in ${where} as ${name}${params.push === true ? ', pushed' : ''}`, values: { gitTag: name } };
 });
 
-if (typeof module !== 'undefined') module.exports = { ago, parseStatus, parseLog, parseFiles, parseChanges, parseBranches, webOf, relative };
+// ── plugins/git/src/main.js ───────────────────────────────────────────────────
+
+// Git - FilePilot: the history of Git folders, on this computer and on SFTP
+// servers. A bar above the file list (branch, ahead/behind, changes, last
+// commit), a side panel of recent commits, a History tab (search, the files
+// a commit changed, compare before and after), the history of a single file,
+// and links to the commit on GitHub, GitLab, Bitbucket and others.
+
+if (typeof module !== 'undefined') module.exports = { ago, hideCredentials, parseStatus, parseLog, parseFiles, parseChanges, parseBranches, webOf, relative };

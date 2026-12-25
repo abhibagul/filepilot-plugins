@@ -1,9 +1,25 @@
-// WordPress helper. Right-click a WordPress site's folder (or its
-// wp-config.php, wp-content or wp-admin):
-//   - Check this site, Maintenance mode and Show PHP errors work on any
-//     connection (FTP too): they read the site's files, and maintenance mode
-//     writes WordPress's own .maintenance file.
-//   - Back up the database, Update and Clear caches need SSH and WP-CLI.
+// WordPress helper: built by scripts/bundle.mjs from plugins/wordpress/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
+
+// ── shared/errors.js (errorText, isStop, notStopped) ──────────────────────────
+
+// Errors as people read them.
+
+/** The message of an error (or of whatever was thrown). */
+const errorText = (e) => String((e && e.message) || e);
+
+/** Whether a run ended because the person pressed Stop (FilePilot's "Stopped…" error). */
+const isStop = (e) => /^Stopped/.test(errorText(e));
+
+/** In a catch: let Stop through (the run ends), and go on after any other error. */
+const notStopped = (e) => {
+  if (isStop(e)) throw e;
+};
+
+// ── plugins/wordpress/src/site.js ─────────────────────────────────────────────
+
+// The site: finding its root from a file, reading wp-config.php.
 
 const name = (p) => String(p).replace(/[/\\]+$/, '').split(/[/\\]/).pop();
 const sepOf = (p) => (String(p).includes('/') || !String(p).includes('\\') ? '/' : '\\');
@@ -13,10 +29,6 @@ const parentOf = (p) => {
   const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
   return i > 0 ? s.slice(0, i) : i === 0 ? '/' : s;
 };
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
-const errorText = (e) => String((e && e.message) || e);
-const isStop = (e) => /^Stopped/.test(errorText(e));
 const today = () => new Date().toISOString().slice(0, 10);
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const https = (url) => (url && /^https:\/\//.test(url) ? url : null);
@@ -103,6 +115,10 @@ function older(a, b) {
   return false;
 }
 
+// ── plugins/wordpress/src/maintenance.js ──────────────────────────────────────
+
+// Maintenance mode, the way WordPress does it.
+
 // ── Maintenance mode, the way WordPress does it ──────────────────────────
 // WordPress shows its "briefly unavailable" page while .maintenance exists
 // and time() - $upgrading < 600 seconds. Setting $upgrading ahead makes it
@@ -169,119 +185,9 @@ async function setMaintenance(ctx, root, on, minutes = 30, message = '') {
   return until;
 }
 
-// ── WordPress.org: the newest versions ───────────────────────────────────
+// ── plugins/wordpress/src/debug-log.js ────────────────────────────────────────
 
-async function latestWordPress() {
-  const r = await FilePilotAPI.http('https://api.wordpress.org/core/version-check/1.7/');
-  if (!r.ok) throw new Error(`WordPress.org answered ${r.status}`);
-  const offer = (JSON.parse(r.body).offers || [])[0];
-  return offer ? String(offer.current || offer.version) : null;
-}
-
-/**
- * What WordPress.org knows of these plugins ({ "dir/file.php": { Version } })
- * or themes ({ slug: { Version } }): `updates`, and `known` (all it has).
- */
-async function updatesFor(kind, list) {
-  if (!Object.keys(list).length) return { updates: {}, known: {} };
-  const body =
-    kind === 'plugins'
-      ? `plugins=${encodeURIComponent(JSON.stringify({ plugins: list, active: [] }))}&all=true`
-      : `themes=${encodeURIComponent(JSON.stringify({ themes: list, active: '' }))}&all=true`;
-  const r = await FilePilotAPI.http(`https://api.wordpress.org/${kind}/update-check/1.1/`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-  if (!r.ok) throw new Error(`WordPress.org answered ${r.status}`);
-  const data = JSON.parse(r.body || '{}');
-  const asMap = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
-  return { updates: asMap(data[kind]), known: { ...asMap(data[kind]), ...asMap(data.no_update) } };
-}
-
-const notStopped = (e) => {
-  if (isStop(e)) throw e;
-};
-
-/** The site's plugins, from their main files' headers: [{ file, slug, name, version }]. */
-async function pluginsOf(ctx, site) {
-  let entries = [];
-  try {
-    entries = await ctx.list(join(site.root, 'wp-content', 'plugins'));
-  } catch (e) {
-    notStopped(e);
-    return [];
-  }
-  const out = [];
-  for (const e of entries) {
-    if (e.isDir) {
-      if (e.name.startsWith('.')) continue;
-      // The main file is usually <folder>/<folder>.php; else the first .php with a header.
-      const files = (await ctx.list(e.path)).filter((f) => !f.isDir && /\.php$/i.test(f.name));
-      files.sort((a, b) => (a.name === `${e.name}.php` ? -1 : b.name === `${e.name}.php` ? 1 : 0));
-      for (const f of files.slice(0, 6)) {
-        const text = await ctx.readText(f.path);
-        const title = header(text, 'Plugin Name');
-        if (title) {
-          out.push({ file: `${e.name}/${f.name}`, slug: e.name, name: title, version: header(text, 'Version') });
-          break;
-        }
-      }
-    } else if (/\.php$/i.test(e.name) && e.name !== 'index.php') {
-      const text = await ctx.readText(e.path);
-      const title = header(text, 'Plugin Name');
-      if (title) out.push({ file: e.name, slug: e.name.replace(/\.php$/i, ''), name: title, version: header(text, 'Version') });
-    }
-  }
-  return out;
-}
-
-/** The site's themes, from their style.css: [{ slug, name, version }]. */
-async function themesOf(ctx, site) {
-  let entries = [];
-  try {
-    entries = await ctx.list(join(site.root, 'wp-content', 'themes'));
-  } catch (e) {
-    notStopped(e);
-    return [];
-  }
-  const out = [];
-  for (const e of entries.filter((x) => x.isDir && !x.name.startsWith('.'))) {
-    try {
-      const text = await ctx.readText(join(e.path, 'style.css'));
-      const title = header(text, 'Theme Name');
-      if (title) out.push({ slug: e.name, name: title, version: header(text, 'Version') });
-    } catch (err) {
-      notStopped(err);
-    }
-  }
-  return out;
-}
-
-/** Plugins and themes with updates, and WordPress's own: { version, latest, lines, notListed }. */
-async function updatesOf(ctx, site, plugins, themes, version) {
-  const lines = [];
-  const latest = await latestWordPress();
-  if (latest && older(version, latest)) {
-    const sameBranch = version.split('.').slice(0, 2).join('.') === latest.split('.').slice(0, 2).join('.');
-    lines.push(`WordPress ${version} → ${latest}${sameBranch ? ' (security and bug fixes: update soon)' : ''}`);
-  }
-  const p = await updatesFor('plugins', Object.fromEntries(plugins.map((x) => [x.file, { Name: x.name, Version: x.version }])));
-  for (const x of plugins) {
-    const u = p.updates[x.file];
-    if (u && u.new_version && older(x.version, u.new_version)) lines.push(`Plugin ${x.name} ${x.version} → ${u.new_version}`);
-  }
-  const t = await updatesFor('themes', Object.fromEntries(themes.map((x) => [x.slug, { Theme: x.name, Version: x.version }])));
-  for (const x of themes) {
-    const u = t.updates[x.slug];
-    if (u && u.new_version && older(x.version, u.new_version)) lines.push(`Theme ${x.name} ${x.version} → ${u.new_version}`);
-  }
-  return { latest, lines, notListed: plugins.filter((x) => !p.known[x.file]) };
-}
-
-const wpVersion = async (ctx, site) => ((await ctx.readText(join(site.root, 'wp-includes', 'version.php'))).match(/\$wp_version\s*=\s*'([^']+)'/) || [])[1] || '?';
-
-// ── PHP errors (debug.log) ───────────────────────────────────────────────
+// PHP errors (debug.log).
 
 const LEVELS = [
   { re: /^PHP (Fatal|Parse|Catchable fatal) error/i, kind: 'Fatal error', status: 'error', rank: 0 },
@@ -361,7 +267,19 @@ async function readLog(ctx, site, config) {
   }
 }
 
-// ── WP-CLI over SSH ──────────────────────────────────────────────────────
+// ── shared/format.js (plural, size) ───────────────────────────────────────────
+
+// Numbers and sizes in words.
+
+/** "1 file", "2,500 files"; `many` for words that do not just take an s. */
+const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString('en')} ${n === 1 ? one : many}`;
+
+/** A file's size: "640 bytes", "12 KB", "3.4 MB", "2.1 GB". */
+const size = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
+
+// ── plugins/wordpress/src/wp-cli.js ───────────────────────────────────────────
+
+// WP-CLI over SSH: database backups, caches, updates.
 
 /** WP-CLI in a folder; a clear message when wp isn't installed. */
 function wp(folder, args) {
@@ -443,8 +361,16 @@ function backupPath(file, root) {
 
 /** Exports the database to `file` (.sql, or .sql.gz packed); its size in bytes. */
 async function exportDatabase(ctx, folder, file) {
+  if (!folder || !String(folder).trim()) throw new Error('Give the WordPress folder');
   const sql = file.replace(/\.gz$/, '');
-  await ssh(ctx, `mkdir -p ${quote(parentOf(file))}`);
+  // The real folders, as the server has them (~, links): the backup's never inside the site's.
+  const real = String(await ssh(ctx, `mkdir -p ${quote(parentOf(file))} && cd ${quote(parentOf(file))} && pwd -P && cd ${quote(String(folder).trim())} && pwd -P`))
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('/'));
+  if (real.length === 2 && (real[0] === real[1] || real[0].startsWith(`${real[1].replace(/\/+$/, '')}/`))) {
+    throw new Error(`${file} is inside the site’s folder (${real[1]}): anyone could download the database from there. Save it in your home folder, outside the site (~/wp-backups/…)`);
+  }
   await run(ctx, folder, `db export ${quote(sql)} --quiet`);
   if (file.endsWith('.gz')) await ssh(ctx, `gzip -f ${quote(sql)}`);
   return Number((await ssh(ctx, `wc -c < ${quote(file)}`)).trim()) || 0;
@@ -454,10 +380,17 @@ const siteSlug = (site) => (site.url ? site.url.replace(/^https?:\/\//, '').repl
 
 /** Updates waiting, from WP-CLI. */
 async function pending(ctx, folder) {
-  const version = (await run(ctx, folder, 'core version')).split('\n').pop().trim();
-  const core = json(await run(ctx, folder, 'core check-update --format=json'), []);
-  const plugins = json(await run(ctx, folder, 'plugin list --update=available --fields=name,title,version,update_version --format=json'), []);
-  const themes = json(await run(ctx, folder, 'theme list --update=available --fields=name,title,version,update_version --format=json'), []);
+  // Four questions at once (each its own SSH command).
+  const [v, c, p, t] = await Promise.all([
+    run(ctx, folder, 'core version'),
+    run(ctx, folder, 'core check-update --format=json'),
+    run(ctx, folder, 'plugin list --update=available --fields=name,title,version,update_version --format=json'),
+    run(ctx, folder, 'theme list --update=available --fields=name,title,version,update_version --format=json'),
+  ]);
+  const version = v.split('\n').pop().trim();
+  const core = json(c, []);
+  const plugins = json(p, []);
+  const themes = json(t, []);
   return { version, core: Array.isArray(core) ? core : [], plugins: Array.isArray(plugins) ? plugins : [], themes: Array.isArray(themes) ? themes : [] };
 }
 
@@ -518,7 +451,149 @@ async function update(ctx, folder, todo, { backup, maintenance, file }) {
   return { updated, failed, stopped, details };
 }
 
-// ── Commands ─────────────────────────────────────────────────────────────
+// ── shared/async.js (eachAtOnce) ──────────────────────────────────────────────
+
+// Work on many things, a few at a time.
+
+/**
+ * fn on each item, `limit` at a time (a server answers several requests sooner than one after another, and
+ * is not crowded by all at once); the results in the items' order.
+ */
+async function eachAtOnce(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+// ── plugins/wordpress/src/updates.js ──────────────────────────────────────────
+
+// WordPress.org: the newest versions of WordPress, plugins and themes.
+
+async function latestWordPress() {
+  const r = await FilePilotAPI.http('https://api.wordpress.org/core/version-check/1.7/');
+  if (!r.ok) throw new Error(`WordPress.org answered ${r.status}`);
+  const offer = (JSON.parse(r.body).offers || [])[0];
+  return offer ? String(offer.current || offer.version) : null;
+}
+
+/**
+ * What WordPress.org knows of these plugins ({ "dir/file.php": { Version } })
+ * or themes ({ slug: { Version } }): `updates`, and `known` (all it has).
+ */
+async function updatesFor(kind, list) {
+  if (!Object.keys(list).length) return { updates: {}, known: {} };
+  const body =
+    kind === 'plugins'
+      ? `plugins=${encodeURIComponent(JSON.stringify({ plugins: list, active: [] }))}&all=true`
+      : `themes=${encodeURIComponent(JSON.stringify({ themes: list, active: '' }))}&all=true`;
+  const r = await FilePilotAPI.http(`https://api.wordpress.org/${kind}/update-check/1.1/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  if (!r.ok) throw new Error(`WordPress.org answered ${r.status}`);
+  const data = JSON.parse(r.body || '{}');
+  const asMap = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  return { updates: asMap(data[kind]), known: { ...asMap(data[kind]), ...asMap(data.no_update) } };
+}
+
+/** The site's plugins, from their main files' headers: [{ file, slug, name, version }]. One that cannot be read is left out. */
+async function pluginsOf(ctx, site) {
+  let entries = [];
+  try {
+    entries = await ctx.list(join(site.root, 'wp-content', 'plugins'));
+  } catch (e) {
+    notStopped(e);
+    return [];
+  }
+  const found = await eachAtOnce(entries, 6, async (e) => {
+    try {
+      if (e.isDir) {
+        if (e.name.startsWith('.')) return null;
+        // The main file is usually <folder>/<folder>.php; else the first .php with a header.
+        const files = (await ctx.list(e.path)).filter((f) => !f.isDir && /\.php$/i.test(f.name));
+        files.sort((a, b) => (a.name === `${e.name}.php` ? -1 : b.name === `${e.name}.php` ? 1 : 0));
+        for (const f of files.slice(0, 6)) {
+          const text = await ctx.readText(f.path);
+          const title = header(text, 'Plugin Name');
+          if (title) return { file: `${e.name}/${f.name}`, slug: e.name, name: title, version: header(text, 'Version') };
+        }
+      } else if (/\.php$/i.test(e.name) && e.name !== 'index.php') {
+        const text = await ctx.readText(e.path);
+        const title = header(text, 'Plugin Name');
+        if (title) return { file: e.name, slug: e.name.replace(/\.php$/i, ''), name: title, version: header(text, 'Version') };
+      }
+    } catch (err) {
+      notStopped(err);
+    }
+    return null;
+  });
+  return found.filter(Boolean);
+}
+
+/** The site's themes, from their style.css: [{ slug, name, version }]. */
+async function themesOf(ctx, site) {
+  let entries = [];
+  try {
+    entries = await ctx.list(join(site.root, 'wp-content', 'themes'));
+  } catch (e) {
+    notStopped(e);
+    return [];
+  }
+  const found = await eachAtOnce(
+    entries.filter((x) => x.isDir && !x.name.startsWith('.')),
+    6,
+    async (e) => {
+      try {
+        const text = await ctx.readText(join(e.path, 'style.css'));
+        const title = header(text, 'Theme Name');
+        return title ? { slug: e.name, name: title, version: header(text, 'Version') } : null;
+      } catch (err) {
+        notStopped(err);
+        return null;
+      }
+    },
+  );
+  return found.filter(Boolean);
+}
+
+/** Plugins and themes with updates, and WordPress's own: { version, latest, lines, notListed }. */
+async function updatesOf(ctx, site, plugins, themes, version) {
+  const lines = [];
+  // The three questions to WordPress.org at once.
+  const [latest, p, t] = await Promise.all([
+    latestWordPress(),
+    updatesFor('plugins', Object.fromEntries(plugins.map((x) => [x.file, { Name: x.name, Version: x.version }]))),
+    updatesFor('themes', Object.fromEntries(themes.map((x) => [x.slug, { Theme: x.name, Version: x.version }]))),
+  ]);
+  // "?": the version could not be read, so nothing can be said about it.
+  if (latest && version !== '?' && older(version, latest)) {
+    const sameBranch = version.split('.').slice(0, 2).join('.') === latest.split('.').slice(0, 2).join('.');
+    lines.push(`WordPress ${version} → ${latest}${sameBranch ? ' (security and bug fixes: update soon)' : ''}`);
+  }
+  for (const x of plugins) {
+    const u = p.updates[x.file];
+    if (u && u.new_version && older(x.version, u.new_version)) lines.push(`Plugin ${x.name} ${x.version} → ${u.new_version}`);
+  }
+  for (const x of themes) {
+    const u = t.updates[x.slug];
+    if (u && u.new_version && older(x.version, u.new_version)) lines.push(`Theme ${x.name} ${x.version} → ${u.new_version}`);
+  }
+  return { latest, lines, notListed: plugins.filter((x) => !p.known[x.file]) };
+}
+
+const wpVersion = async (ctx, site) => ((await ctx.readText(join(site.root, 'wp-includes', 'version.php'))).match(/\$wp_version\s*=\s*'([^']+)'/) || [])[1] || '?';
+
+// ── plugins/wordpress/src/commands.js ─────────────────────────────────────────
+
+// Right-click commands on a WordPress site.
 
 /** A command; a failure becomes a result that says what to do. */
 function command(id, work) {
@@ -775,7 +850,9 @@ command('update', async (ctx) => {
   };
 });
 
-// ── Workflow blocks ──────────────────────────────────────────────────────
+// ── plugins/wordpress/src/steps.js ────────────────────────────────────────────
+
+// Workflow blocks.
 
 /** A step's site from its "site" folder field (any connection). */
 async function stepSite(params, ctx) {
@@ -861,6 +938,15 @@ FilePilotAPI.registerStep('check', async (params, ctx) => {
     details: u.lines.map((text) => ({ text, status: 'warn' })),
   };
 });
+
+// ── plugins/wordpress/src/main.js ─────────────────────────────────────────────
+
+// WordPress helper. Right-click a WordPress site's folder (or its
+// wp-config.php, wp-content or wp-admin):
+//   - Check this site, Maintenance mode and Show PHP errors work on any
+//     connection (FTP too): they read the site's files, and maintenance mode
+//     writes WordPress's own .maintenance file.
+//   - Back up the database, Update and Clear caches need SSH and WP-CLI.
 
 if (typeof module !== 'undefined') {
   module.exports = { quote, wp, folderOf, rootOf, defined, header, older, maintenanceText, maintenanceUntil, parseLog, sourceOf, backupPath, json, FOREVER };

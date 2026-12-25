@@ -4,12 +4,12 @@
     {
       "id": "com.filepilot.cloudflare",
       "name": "Cloudflare",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Clear Cloudflare's cache after you upload, for all your sites in one or several Cloudflare accounts: by itself after uploads, by right-click, from a panel of your sites with their traffic and speed settings, workflows and the command palette.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/cloudflare",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/cloudflare-v1.1.0/com.filepilot.cloudflare-1.1.0.zip",
-      "sha256": "61d252dd16f360fd6d69b6b3d48951ff2e7bd2acd8f7923cc14e8190dd82ef1f",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/cloudflare-v1.1.1/com.filepilot.cloudflare-1.1.1.zip",
+      "sha256": "c3890ea63660397ccd984bf4bcb2ef6ef71c84b0132632b56d2662bc8afbb3e0",
       "tags": [
         "websites",
         "cdn",
@@ -48,7 +48,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/docker",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/docker-v1.0.0/com.filepilot.docker-1.0.0.zip",
-      "sha256": "b96c66ed61f1547dfe630de0857003af9b52247a1d8ab8688a337ecede94f14d",
+      "sha256": "82f76acfcc66c384fa5f74c9ba2bd0205ae2ed09c300d13c59af51e0d06ae20a",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [
@@ -74,7 +74,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/database",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/database-v1.1.0/com.filepilot.database-1.1.0.zip",
-      "sha256": "78ca582971a8df204228d5dd1b56c4a8d9d4de9529381348508b5cb2cebfda27",
+      "sha256": "09c77746069db6276d7d950d92ab2314b23f349d1556ac48def244388c990155",
       "tags": [],
       "min_app_version": "0.9.0",
       "permissions": [
@@ -106,7 +106,7 @@
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/git",
       "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/git-v1.2.0/com.filepilot.git-1.2.0.zip",
-      "sha256": "c03374b8a79d1d589baae0ded2f8cbc33480046c111f3faa6e8b4e48eb5dc90f",
+      "sha256": "5622e582cfd7ec9a6bc4982b1563c539b047facdb0a8715d88f4c1ac6281dd76",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [
@@ -132,12 +132,12 @@
     {
       "id": "com.filepilot.image-tools",
       "name": "Image tools",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Smaller and converted copies of images, made on your computer: web-sized copies, WebP, thumbnails, or your own size and kind, for chosen images or whole folders. Shows image sizes, and in workflows resizes before upload and stops images that are too big. The originals are never changed.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/image-tools",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/image-tools-v1.1.0/com.filepilot.image-tools-1.1.0.zip",
-      "sha256": "d9c8162b6854092eef13da88ded16771182dd48e62ad1a6578fc0d7c21725fe3",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/image-tools-v1.1.1/com.filepilot.image-tools-1.1.1.zip",
+      "sha256": "62cdf6718e55fbc38cd99a55e5709e37dece75fed0d88bc89a3785ff8889c5fb",
       "tags": [
         "images",
         "webp",
@@ -164,12 +164,12 @@
     {
       "id": "com.filepilot.putty",
       "name": "PuTTY connector",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Open PuTTY (or KiTTY) on the SFTP server you are on, signed in and in the folder you chose: FilePilot hands PuTTY the password or key and the host key it trusts, so nothing is typed twice.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/putty",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/putty-v1.0.0/com.filepilot.putty-1.0.0.zip",
-      "sha256": "c40230fb6d19e394d667f6b6c17f51b2806e800631d5ba97b5822c4cd52d605a",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/putty-v1.0.1/com.filepilot.putty-1.0.1.zip",
+      "sha256": "1e9c36fe5c5bd395e692968c0803c006c91d5d81a675bed07cc8a67fdfee3ea9",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [
@@ -185,12 +185,12 @@
     {
       "id": "com.filepilot.tor",
       "name": "Tor",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Send the connections you choose, or all of them, through Tor: servers see a Tor address instead of yours, and you can get a new address at any time. Works with SFTP, FTP and cloud storage, also for syncs and the SSH terminal. Uses Tor Browser's Tor, or starts its own while FilePilot runs.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/tor",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/tor-v1.0.0/com.filepilot.tor-1.0.0.zip",
-      "sha256": "634446ae9857ce6f46852ed2b3926d497ebcb51cb4a53a27d116abfc9f61350c",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/tor-v1.0.1/com.filepilot.tor-1.0.1.zip",
+      "sha256": "b41362f1ec76d4d9e45839342c046688d3a444db8936452c81d436e4860e92bd",
       "tags": [],
       "min_app_version": "0.8.0",
       "permissions": [
@@ -212,12 +212,12 @@
     {
       "id": "com.filepilot.wordpress",
       "name": "WordPress helper",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Look after WordPress sites from FilePilot: check a site for updates and problems, maintenance mode that turns itself off, PHP errors from debug.log (all of these over FTP too), and with SSH and WP-CLI: database backups, updates with a backup first, and clearing caches. Right-click a site's folder, or use the workflow blocks.",
       "author": "FilePilot",
       "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/wordpress",
-      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/wordpress-v1.1.0/com.filepilot.wordpress-1.1.0.zip",
-      "sha256": "677b4ed1e612a2e2411c3e80acd7db5173466af5a19539be29a39264abb2d310",
+      "download": "https://github.com/abhibagul/filepilot-plugins/releases/download/wordpress-v1.1.1/com.filepilot.wordpress-1.1.1.zip",
+      "sha256": "763e906c2f1e4867801c768baaa68eff2f1eb66e362c441577621f690ef012d5",
       "tags": [
         "websites",
         "wordpress",

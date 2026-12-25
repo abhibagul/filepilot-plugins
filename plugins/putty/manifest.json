@@ -1,7 +1,7 @@
 {
   "id": "com.filepilot.putty",
   "name": "PuTTY connector",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Open PuTTY (or KiTTY) on the SFTP server you are on, signed in and in the folder you chose: FilePilot hands PuTTY the password or key and the host key it trusts, so nothing is typed twice.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/putty",

@@ -1,63 +1,10 @@
-// Tor for FilePilot: send the connections you choose (or all) through Tor,
-// so servers see a Tor address instead of yours, with a new address when you
-// ask. It uses Tor Browser's Tor when it is open (or a Tor service), else it
-// starts its own Tor while FilePilot runs. While Tor is on, the connections
-// it carries never connect without it: FilePilot refuses them until Tor
-// answers. New address: Tor gives each SOCKS user name its own circuit.
+// Tor: built by scripts/bundle.mjs from plugins/tor/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
 
-const PANEL = 'tor';
-const BROWSER_PORT = 9150;
-const SERVICE_PORT = 9050;
-const CHECK_URL = 'https://check.torproject.org/api/ip';
+// ── plugins/tor/src/parse.js ──────────────────────────────────────────────────
 
-const TOR_PLACES = {
-  windows: [
-    'tor',
-    '%USERPROFILE%\\Desktop\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
-    '%USERPROFILE%\\OneDrive\\Desktop\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
-    '%LOCALAPPDATA%\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
-    '%ProgramFiles%\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
-    '%ProgramFiles%\\Tor\\tor.exe',
-    '%USERPROFILE%\\scoop\\apps\\tor\\current\\tor\\tor.exe',
-    '%ProgramData%\\chocolatey\\bin\\tor.exe',
-  ],
-  mac: ['/Applications/Tor Browser.app/Contents/MacOS/Tor/tor', '/opt/homebrew/bin/tor', '/usr/local/bin/tor', 'tor'],
-  linux: ['tor', '/usr/bin/tor', '/usr/sbin/tor', '~/tor-browser/Browser/TorBrowser/Tor/tor', '~/.local/share/torbrowser/tbb/x86_64/tor-browser/Browser/TorBrowser/Tor/tor'],
-};
-
-FilePilotAPI.registerSetting('source', {
-  label: 'Which Tor',
-  type: 'select',
-  default: 'auto',
-  options: [
-    { value: 'auto', label: 'The one running, else start one (Tor Browser, a Tor service, or FilePilot’s own)' },
-    { value: 'browser', label: 'Tor Browser’s (keep Tor Browser open)' },
-    { value: 'service', label: 'A Tor service on this computer (port 9050)' },
-    { value: 'own', label: 'Start Tor in the background while FilePilot runs' },
-  ],
-  group: 'Tor',
-});
-FilePilotAPI.registerSetting('program', {
-  label: 'Tor program',
-  type: 'program',
-  placeholder: 'Found by itself (Tor Browser or the Tor Expert Bundle)',
-  help: 'tor.exe of the Tor Expert Bundle or of Tor Browser, for when FilePilot starts Tor itself.',
-  link: { label: 'Get Tor', url: 'https://www.torproject.org/download/tor/' },
-  group: 'Tor',
-});
-FilePilotAPI.registerSetting('port', {
-  label: 'Port of FilePilot’s own Tor',
-  type: 'number',
-  default: 9350,
-  help: 'On this computer only. Change it if another program uses it.',
-  group: 'Tor',
-});
-
-// ── Helpers (exported for tests) ──────────────────────────────────────────
-
-const esc = (/** @type {unknown} */ s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] || c);
-const icon = (/** @type {string} */ name) => `<i data-icon="${name}"></i>`;
+// Reading what Tor says: how far it has started, what went wrong; the route FilePilot sends connections on.
 
 /** A new SOCKS user name: Tor gives it a circuit of its own, so a new exit address. */
 function newCircuit() {
@@ -87,6 +34,30 @@ function torProblem(lines) {
 function routeOf(port, circuit, scope, chosen) {
   return { label: 'Tor', host: '127.0.0.1', port, username: circuit, password: 'filepilot', all: scope === 'all', connections: scope === 'all' ? [] : chosen };
 }
+
+// ── plugins/tor/src/tor.js ────────────────────────────────────────────────────
+
+// Tor itself: finding one that runs (Tor Browser, a service) or starting our own, the route, a new address.
+
+const PANEL = 'tor';
+const BROWSER_PORT = 9150;
+const SERVICE_PORT = 9050;
+const CHECK_URL = 'https://check.torproject.org/api/ip';
+
+const TOR_PLACES = {
+  windows: [
+    'tor',
+    '%USERPROFILE%\\Desktop\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
+    '%USERPROFILE%\\OneDrive\\Desktop\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
+    '%LOCALAPPDATA%\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
+    '%ProgramFiles%\\Tor Browser\\Browser\\TorBrowser\\Tor\\tor.exe',
+    '%ProgramFiles%\\Tor\\tor.exe',
+    '%USERPROFILE%\\scoop\\apps\\tor\\current\\tor\\tor.exe',
+    '%ProgramData%\\chocolatey\\bin\\tor.exe',
+  ],
+  mac: ['/Applications/Tor Browser.app/Contents/MacOS/Tor/tor', '/opt/homebrew/bin/tor', '/usr/local/bin/tor', 'tor'],
+  linux: ['tor', '/usr/bin/tor', '/usr/sbin/tor', '~/tor-browser/Browser/TorBrowser/Tor/tor', '~/.local/share/torbrowser/tbb/x86_64/tor-browser/Browser/TorBrowser/Tor/tor'],
+};
 
 // ── State ────────────────────────────────────────────────────────────────
 
@@ -142,7 +113,7 @@ async function ready() {
   state.phase = 'on';
   state.percent = 100;
   await checkAddress();
-  const r = await FilePilotAPI.reconnect();
+  const r = await FilePilotAPI.reconnect().catch((e) => ({ reconnected: 0, failed: [e instanceof Error ? e.message : String(e)] }));
   state.note = r.failed.length ? `Not reconnected: ${r.failed.join('; ')}` : r.reconnected ? `${r.reconnected} open connection${r.reconnected === 1 ? '' : 's'} moved onto Tor.` : state.note;
   refresh();
 }
@@ -152,7 +123,15 @@ let watching = false;
 function watch() {
   if (watching) return;
   watching = true;
-  const tick = async () => {
+  // Whatever goes wrong in a tick, the watch ends with it (else a later start would never be followed).
+  const tick = () =>
+    step().catch((e) => {
+      watching = false;
+      state.phase = 'error';
+      state.problem = `Tor stopped being followed: ${e instanceof Error ? e.message : String(e)}`;
+      refresh();
+    });
+  const step = async () => {
     if (state.phase !== 'starting' || state.source !== 'own') {
       watching = false;
       return;
@@ -254,7 +233,7 @@ async function stop() {
     await FilePilotAPI.setRoute(null);
     await save('on', 'false');
     if (state.source === 'own') await FilePilotAPI.stopProgram('tor').catch(() => false);
-    const r = await FilePilotAPI.reconnect();
+    const r = await FilePilotAPI.reconnect().catch(() => ({ reconnected: 0 }));
     Object.assign(state, { phase: 'off', source: null, port: 0, percent: 0, ip: null, isTor: null, problem: null });
     state.note = r.reconnected ? `${r.reconnected} open connection${r.reconnected === 1 ? '' : 's'} now connect${r.reconnected === 1 ? 's' : ''} directly again.` : null;
   } finally {
@@ -289,7 +268,21 @@ async function changedScope() {
   }
 }
 
-// ── The panel ────────────────────────────────────────────────────────────
+// ── shared/html.js (esc, icon) ────────────────────────────────────────────────
+
+// Writing the HTML of panels, side panels and previews.
+
+/** Text made safe inside HTML, also inside an attribute's quotes. */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+/** One of FilePilot's icons, by its Lucide name (e.g. "RefreshCw"). */
+const icon = (name) => `<i data-icon="${name}"></i>`;
+
+// ── plugins/tor/src/panel.js ──────────────────────────────────────────────────
+
+// The Tor side panel.
 
 const switchHtml = (/** @type {boolean} */ on, /** @type {string} */ label, /** @type {string} */ action, disabled = false) =>
   `<button class="fp-switch" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-action="${action}"${disabled ? ' disabled' : ''}></button>`;
@@ -306,8 +299,12 @@ async function render() {
   const ch = await chosen();
   const list = await FilePilotAPI.connections();
   const on = state.phase === 'on' || state.phase === 'starting';
+  // Tor failed while it was on: the route stays (its connections wait), so it can still be turned off.
+  const held = state.phase === 'error' && (await get('on')) === 'true';
   const head =
-    state.phase === 'on'
+    held
+      ? `<div class="fp-row">${icon('CircleAlert')}<h2 style="margin:0">Tor is not running</h2></div><div class="fp-hint">The connections it carries wait until it runs again, or until you turn it off.</div>`
+      : state.phase === 'on'
       ? `<div class="fp-row">${icon('CircleCheck')}<h2 style="margin:0">Tor is on</h2><span class="fp-badge ok"><span class="fp-dot ok"></span> Protected</span></div>`
       : state.phase === 'starting'
         ? `<div class="fp-row">${icon('RefreshCw')}<h2 style="margin:0">Starting Tor… ${state.percent}%</h2></div><div class="fp-hint">${esc(state.text)}</div>`
@@ -326,7 +323,9 @@ async function render() {
         <span class="fp-spacer"></span>
         <button data-action="off" ${state.busy ? 'disabled' : ''}>${icon('Power')} Turn off</button>
       </div>`
-    : `<div class="fp-row"><button class="primary" data-action="on" ${state.busy ? 'disabled' : ''}>${icon('Power')} Turn Tor on</button></div>`;
+    : `<div class="fp-row"><button class="primary" data-action="on" ${state.busy ? 'disabled' : ''}>${icon('Power')} ${held ? 'Try again' : 'Turn Tor on'}</button>${
+        held ? `<span class="fp-spacer"></span><button data-action="off" ${state.busy ? 'disabled' : ''}>${icon('Power')} Turn off</button>` : ''
+      }</div>`;
   const problem = state.problem
     ? `<div class="fp-notice error">${icon('CircleAlert')}<div>${esc(state.problem)}${/not on this computer|Tor Browser is not open/.test(state.problem) ? ' <a href="https://www.torproject.org/download/">torproject.org/download</a>' : ''}</div></div>`
     : '';
@@ -375,6 +374,43 @@ FilePilotAPI.registerPanel(PANEL, {
   },
 });
 
+// ── plugins/tor/src/main.js ───────────────────────────────────────────────────
+
+// Tor for FilePilot: send the connections you choose (or all) through Tor,
+// so servers see a Tor address instead of yours, with a new address when you
+// ask. It uses Tor Browser's Tor when it is open (or a Tor service), else it
+// starts its own Tor while FilePilot runs. While Tor is on, the connections
+// it carries never connect without it: FilePilot refuses them until Tor
+// answers. New address: Tor gives each SOCKS user name its own circuit.
+
+FilePilotAPI.registerSetting('source', {
+  label: 'Which Tor',
+  type: 'select',
+  default: 'auto',
+  options: [
+    { value: 'auto', label: 'The one running, else start one (Tor Browser, a Tor service, or FilePilot’s own)' },
+    { value: 'browser', label: 'Tor Browser’s (keep Tor Browser open)' },
+    { value: 'service', label: 'A Tor service on this computer (port 9050)' },
+    { value: 'own', label: 'Start Tor in the background while FilePilot runs' },
+  ],
+  group: 'Tor',
+});
+FilePilotAPI.registerSetting('program', {
+  label: 'Tor program',
+  type: 'program',
+  placeholder: 'Found by itself (Tor Browser or the Tor Expert Bundle)',
+  help: 'tor.exe of the Tor Expert Bundle or of Tor Browser, for when FilePilot starts Tor itself.',
+  link: { label: 'Get Tor', url: 'https://www.torproject.org/download/tor/' },
+  group: 'Tor',
+});
+FilePilotAPI.registerSetting('port', {
+  label: 'Port of FilePilot’s own Tor',
+  type: 'number',
+  default: 9350,
+  help: 'On this computer only. Change it if another program uses it.',
+  group: 'Tor',
+});
+
 // ── Commands and workflow blocks ─────────────────────────────────────────
 
 FilePilotAPI.registerCommand('on', async () => {
@@ -401,6 +437,7 @@ FilePilotAPI.registerStep('new-address', async (params, ctx) => {
 FilePilotAPI.registerStep('check', async (params, ctx) => {
   if (state.phase !== 'on') return { status: 'error', message: 'Tor is not on' };
   await checkAddress();
+  if (state.isTor === null) return { status: 'error', message: state.note || 'Could not ask which address servers see' };
   if (!state.isTor) return { status: 'error', message: `Not going through Tor${state.ip ? ` (servers see ${state.ip})` : ''}` };
   await ctx.log(`Through Tor: servers see ${state.ip}`);
   return `Through Tor: ${state.ip}`;
@@ -420,6 +457,8 @@ FilePilotAPI.registerCheck(async () => {
 // Tor was on when FilePilot closed: on again (the connections it carries wait for it meanwhile).
 (async () => {
   if ((await get('on')) === 'true') await start();
-})();
+})().catch(() => {
+  /* the panel says what went wrong when it is opened */
+});
 
 if (typeof module !== 'undefined') module.exports = { newCircuit, bootstrap, torProblem, routeOf, TOR_PLACES };

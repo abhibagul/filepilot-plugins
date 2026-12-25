@@ -12,6 +12,17 @@
   - Find and replace changes values longer than 256 KB too (page builders' data), read whole; leaves ENUM and SET columns alone; values in another encoding are left as they are, never rewritten; an error part way says how far it got.
   - A MySQL column changed keeps a default that is an expression (uuid(), concat(…)), INVISIBLE and SRID.
   - Workflow blocks change a database on a production server only when the workflow may change production servers (FilePilot 0.9.1).
+  - PostgreSQL's E'…' strings are read as PostgreSQL reads them (a backslash escapes their quote): SQL with one is split into statements in the right places, and what changes data is seen.
+  - Copy to staging of a multisite whose path holds _ or % changes only that path in wp_blogs and wp_site.
+  - Workflow blocks put the database's connection back where they expect it before they work: a backup is of the database its file is named after, even when an SQL tab had moved the connection to another one (USE) or schema (search_path); so are SQL and export blocks.
+  - Before SQL that changes rows runs in PostgreSQL, its rows are counted in the tab's schema (the "every row" and "many rows" questions see the right table).
+- A server's saved databases open three at a time instead of one after another, so the tab is ready sooner and one that does not answer does not hold up the others.
+- Opening a site's database or a SQLite file again, or saving one again from the Databases panel, closes the connection it replaces.
+- The workflow blocks that restore a file, copy a database and copy a site to staging need FilePilot 0.9.1: on 0.9.0 they say so before doing anything (instead of failing part way with "ctx.importDatabase is not a function").
+- The **find and replace** workflow block shows which table it is in, and Stop ends it between tables (it says how many rows it changed before).
+- A table sorted or filtered by a column that was removed since (here or with SQL) shows its rows again: that sort and filter are dropped, instead of "Could not show it" with no way out.
+- The SQL editor completes SQLite column names too (MySQL and PostgreSQL already had them).
+- A column type with -- in it is refused: it would turn the rest of the column's definition (NOT NULL, its default) into a comment.
   - One table's backup on PostgreSQL is of that schema's table only.
   - MySQL users and their rights can be added, shown and removed (the names were sent in a form MySQL refuses).
   - Plugins turned back on in WordPress tools keep those turned on since.

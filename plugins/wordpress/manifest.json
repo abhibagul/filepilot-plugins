@@ -1,7 +1,7 @@
 {
   "id": "com.filepilot.wordpress",
   "name": "WordPress helper",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Look after WordPress sites from FilePilot: check a site for updates and problems, maintenance mode that turns itself off, PHP errors from debug.log (all of these over FTP too), and with SSH and WP-CLI: database backups, updates with a backup first, and clearing caches. Right-click a site's folder, or use the workflow blocks.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/wordpress",

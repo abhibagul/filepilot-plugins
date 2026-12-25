@@ -1,17 +1,21 @@
 // Pack every plugin in plugins/ into dist/<id>-<version>.zip and write its
 // entry in registry.json (download link, SHA-256, permissions, what it adds).
-// Usage: node scripts/build-plugins.mjs
+// The zip holds the plugin folder's own files (not src/): for a plugin made
+// of modules, the index.js scripts/bundle.mjs built from them.
+// Usage: node scripts/bundle.mjs && node scripts/build-plugins.mjs
 // Then publish each zip as a GitHub release asset named in "download".
 import { readFile, writeFile, readdir, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
 import { join } from 'node:path';
+import { bundledPlugins, buildPlugin } from './bundle.mjs';
 
 const REPO = 'https://github.com/abhibagul/filepilot-plugins';
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const pluginsDir = join(root, 'plugins');
 const distDir = join(root, 'dist');
 
-// ── A small zip writer (stored, no compression: plugins are a few KB) ──────
+// ── A small zip writer: each file deflated (stored when that is not smaller); FilePilot 0.7.0 and later read both ──
 const CRC_TABLE = new Uint32Array(256).map((_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -32,33 +36,38 @@ function zip(files) {
   for (const [name, data] of files) {
     const nameBuf = Buffer.from(name, 'utf8');
     const crc = crc32(data);
+    // The same bytes and level always deflate the same: the zip's SHA-256 stays the same for the same files.
+    const packed = deflateRawSync(data, { level: 9 });
+    const deflated = packed.length < data.length;
+    const body = deflated ? packed : data;
+    const method = deflated ? 8 : 0;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6); // UTF-8 names
-    local.writeUInt16LE(0, 8); // stored
+    local.writeUInt16LE(method, 8);
     local.writeUInt16LE(time, 10);
     local.writeUInt16LE(date, 12);
     local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
-    parts.push(local, nameBuf, data);
+    parts.push(local, nameBuf, body);
     const entry = Buffer.alloc(46);
     entry.writeUInt32LE(0x02014b50, 0);
     entry.writeUInt16LE(20, 4);
     entry.writeUInt16LE(20, 6);
     entry.writeUInt16LE(0x0800, 8);
-    entry.writeUInt16LE(0, 10);
+    entry.writeUInt16LE(method, 10);
     entry.writeUInt16LE(time, 12);
     entry.writeUInt16LE(date, 14);
     entry.writeUInt32LE(crc, 16);
-    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(body.length, 20);
     entry.writeUInt32LE(data.length, 24);
     entry.writeUInt16LE(nameBuf.length, 28);
     entry.writeUInt32LE(offset, 42);
     central.push(entry, nameBuf);
-    offset += local.length + nameBuf.length + data.length;
+    offset += local.length + nameBuf.length + body.length;
   }
   const centralBuf = Buffer.concat(central);
   const end = Buffer.alloc(22);
@@ -83,6 +92,12 @@ function adds(m) {
     }),
     ...(c.previews || []).map((p) => `Previews of ${p.extensions.map((e) => `.${e}`).join(', ')} files`),
   ];
+}
+
+// A plugin made of modules (src/) ships its built index.js: it must be what they build now.
+for (const folder of await bundledPlugins()) {
+  const { code, current } = await buildPlugin(folder);
+  if (code !== current) throw new Error(`plugins/${folder}/index.js is not what its modules build: run node scripts/bundle.mjs ${folder}`);
 }
 
 await mkdir(distDir, { recursive: true });

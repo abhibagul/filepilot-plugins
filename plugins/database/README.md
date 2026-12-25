@@ -121,6 +121,7 @@ when the workflow may change production servers. Test runs do not run them.
   does not, the plugin says so; many hosts then offer remote database access instead.
 - Backups made here hold tables, rows, views and MySQL triggers. Stored procedures and PostgreSQL
   functions are not in them (the backup says so when the database has any).
-- Needs FilePilot 0.9.0 or later.
+- Needs FilePilot 0.9.0 or later. The workflow blocks that restore a file, copy a database and copy a site to
+  staging need 0.9.1 (on 0.9.0 they say so).
 
 Icon: “Database cogs” by Freepik (freepik.com / magnific.com), used with attribution under the Freepik free license.

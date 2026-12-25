@@ -12,3 +12,8 @@
 - When Docker can't be used: why, and the command that fixes it, typed into the terminal.
 - Workflow blocks: restart a container, update a Compose project, run a command in a container, clean up.
 - `sudo -n docker` when docker needs it and sudo needs no password.
+- Run a container: its **command** goes to the container word by word, so nothing of it runs on the server (for `&&` or a pipe in the container, write `sh -c "…"`).
+- Activity: an image's name is no longer a button that fails (only containers open a tab).
+- The side panel's Read again reads the containers again at once (it showed what it had read up to 4 seconds before).
+- A MariaDB log line written before 10 o'clock keeps its own time only (Docker's was shown too).
+- Passwords stay off long command lines: a container's environment, and a compose.yaml being checked, are written to a private file by a call of their own that ends at once, and removed after.

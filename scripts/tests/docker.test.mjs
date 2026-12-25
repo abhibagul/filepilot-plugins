@@ -71,6 +71,8 @@ function server(commands, { denied = false, sudoOk = true, files = {} } = {}) {
     const c = cmd.replace(/sudo -n docker/g, 'docker');
     if (denied && !sudo && /docker /.test(cmd)) throw new Error('Command failed: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock');
     if (sudo && !sudoOk) throw new Error('Command failed: sudo: a password is required');
+    // The environment of Run it, written to a file of its own.
+    if (/^umask 077; f=\$\(mktemp\) && printf %s \S+ \| base64 -d > "\$f" && echo "\$f"$/.test(cmd)) return '/tmp/tmp.Env123\n';
     const ps = PS.map((p) => JSON.stringify(p)).join('\n') + '\n';
     // The containers and the Compose projects in one call, as the panels ask.
     if (c.includes('__FILEPILOT_COMPOSE__')) return ps + '__FILEPILOT_COMPOSE__\n' + JSON.stringify(PROJECTS) + '\n' + (c.includes('__FILEPILOT_ABOUT__') ? `__FILEPILOT_ABOUT__\n${ABOUT}` : '');
@@ -116,6 +118,9 @@ function server(commands, { denied = false, sudoOk = true, files = {} } = {}) {
     if (c.startsWith('docker ps -a --no-trunc')) return ps;
     if (c === 'docker compose ls -a --format json') return JSON.stringify(PROJECTS);
     if (c.startsWith('docker image prune') || c.startsWith('docker container prune')) return 'Deleted Images:\n…\nTotal reclaimed space: 200MB\n';
+    // The Activity tab: a container stopped, an image pulled.
+    if (c.startsWith('docker events --since 1h'))
+      return [JSON.stringify({ Type: 'container', Action: 'die', Actor: { Attributes: { name: 'crashy', exitCode: '1' } }, time: 1798100000 }), JSON.stringify({ Type: 'image', Action: 'pull', Actor: { Attributes: { name: 'hello-world:latest' } }, time: 1798100100 })].join('\n');
     return '';
   };
 }
@@ -183,6 +188,9 @@ test('helpers: sizes, problems, logs, processes, files, disk', () => {
   const a = H.toAbout(ABOUT);
   assert.deepEqual(plain({ v: a.version, c: a.compose, u: a.user, g: a.groups, cpus: a.cpus }), { v: '29.1.3', c: '2.40.3', u: 'fp', g: ['fp', 'docker'], cpus: 8 });
   assert.deepEqual(plain(H.parts('a\n__FP_1__\nb\n__FP_2__\nc', 2)), ['a\n', 'b\n', 'c']);
+  assert.equal(H.describeEvent({ Type: 'image', Action: 'pull', Actor: { Attributes: { name: 'nginx:1.27' } }, time: 1 }).kind, 'image');
+  // A line with its own time keeps only that one; MariaDB pads an hour before 10 with a space.
+  assert.deepEqual(plain(H.parseLog('2026-12-25T04:13:59.88Z 2026-12-25  4:13:59 0 [Note] ready\n2026-12-25T04:13:59.88Z plain line').map((l) => l.at === '')), [true, false]);
   const ev = H.groupEvents([H.describeEvent({ Type: 'container', Action: 'die', Actor: { Attributes: { name: 'x', exitCode: '1' } }, time: 1 }), H.describeEvent({ Type: 'container', Action: 'die', Actor: { Attributes: { name: 'x', exitCode: '1' } }, time: 2 })]);
   assert.deepEqual(plain(ev.map((e) => [e.who, e.what, e.times])), [['x', 'stopped with exit code 1', 2]]);
   // v2: what applying a compose.yaml does, the yaml's changed lines, states in a few words, a container's folder.
@@ -219,6 +227,10 @@ test('Run a container: the command, checked; passwords not on the command line',
   assert.throws(() => H.runSpec({ ...f, ports: [{ host: '70000', cont: '80' }] }), /not a port of the server/);
   assert.throws(() => H.runSpec({ ...f, dirs: [{ kind: 'bind', src: 'relative', dst: '/x' }] }), /full path of a folder/);
   assert.throws(() => H.runSpec({ ...f, image: 'x; reboot' }), /Write an image/);
+  // The command goes to the container word by word: nothing of it runs on the server.
+  assert.match(H.runSpec({ ...f, command: 'npm start && echo done > /tmp/x' }).args, / postgres:17 npm start '&&' echo done '>' \/tmp\/x$/);
+  assert.match(H.runSpec({ ...f, command: `sh -c "echo \\"hi\\" && sleep 5" 'it''s'` }).args, / postgres:17 sh -c 'echo "hi" && sleep 5' its$/);
+  assert.throws(() => H.runSpec({ ...f, command: 'sh -c "echo' }), /double quote in the command is not closed/);
   assert.throws(() => H.runSpec({ ...f, env: [{ k: 'A', v: 'two\nlines' }] }), /line break/);
   assert.equal(H.runSpec({ ...f, ports: [{ host: '80', cont: '80', ip: '0.0.0.0' }], env: [], dirs: [] }).args, '-d --name reports-db -p 80:80 --restart unless-stopped postgres:17');
 });
@@ -351,7 +363,11 @@ test('the tab: a Compose project’s file, checked and saved (refused when chang
   assert.match(commands.find((c) => c.includes('config --quiet')), /up -d --dry-run --no-build/);
   const check = commands.find((c) => c.includes('config --quiet'));
   assert.match(check, /-f \/srv\/shop\/\.filepilot-check-\w+\.yaml --project-directory \/srv\/shop -p shop config --quiet/);
-  assert.match(check, /rm -f \/srv\/shop\/\.filepilot-check-/);
+  // The text written by a call of its own before (not on the long command line), the file removed after.
+  const at = commands.indexOf(check);
+  assert.match(commands[at - 1], /^umask 077; printf %s \S+ \| base64 -d > \/srv\/shop\/\.filepilot-check-\w+\.yaml$/);
+  assert.ok(!check.includes('base64'));
+  assert.match(commands[at + 1], /^rm -f \/srv\/shop\/\.filepilot-check-\w+\.yaml$/);
   r = await A('yaml-save', { yaml: text });
   assert.equal(files['/srv/shop/compose.yaml'], text);
   assert.match(words(r), /Saved; the old file is kept as compose\.yaml\.bak\./);
@@ -388,8 +404,13 @@ test('the tab: images, clean-up, Run a container, sudo only when docker needs it
   commands.length = 0;
   h = await A('run-go', { ph1: '', pc1: '', pi1: '127.0.0.1' });
   const run = commands.find((c) => c.includes('run --env-file'));
-  assert.ok(run && !run.includes('s3cret'), 'the password is not on the command line');
-  assert.match(run, /umask 077; f=\$\(mktemp\) && printf %s \S+ \| base64 -d > "\$f" && sudo -n docker run --env-file "\$f" -d --name web2 -p 127\.0\.0\.1:8081:80 nginx:1\.27; r=\$\?; rm -f "\$f"; exit \$r/);
+  assert.ok(run && !run.includes('s3cret') && !run.includes(Buffer.from('API_TOKEN=s3cret').toString('base64').slice(0, 12)), 'the password is not on the long command line');
+  assert.match(run, /&& sudo -n docker run --env-file \/tmp\/tmp\.Env123 -d --name web2 -p 127\.0\.0\.1:8081:80 nginx:1\.27$/);
+  // Written by a call of its own before, removed after.
+  const write = commands.findIndex((c) => c.startsWith('umask 077; f=$(mktemp)'));
+  assert.ok(write >= 0 && write < commands.indexOf(run));
+  assert.equal(Buffer.from(commands[write].match(/printf %s (\S+)/)[1], 'base64').toString(), 'API_TOKEN=s3cret\n');
+  assert.equal(commands[commands.indexOf(run) + 1], 'rm -f /tmp/tmp.Env123');
   assert.match(words(h), /web2 is running\./);
   assert.match(html(h), /data-action="tab:c:web2"/, 'its tab opens');
 
@@ -399,6 +420,15 @@ test('the tab: images, clean-up, Run a container, sudo only when docker needs it
   assert.match(words(h), /Your user may not use Docker .* sudo usermod -aG docker \$USER/);
   await P2.panelAction('containers', 'term:group', {}, { server: 'Box' });
   assert.equal(P2.record.terminals[0].command, 'sudo usermod -aG docker $USER');
+});
+
+test('the Activity tab: a container’s name opens its tab, an image’s is only said', async () => {
+  const P = await loadPlugin({ dir, ssh: server([]) });
+  const place = { server: 'Box', state: { view: 'all' } };
+  const h = await P.panelAction('docker', 'tool:activity', {}, place);
+  assert.match(html(h), /data-action="open:crashy"/);
+  assert.match(html(h), /<b>hello-world:latest<\/b> image pulled/);
+  assert.doesNotMatch(html(h), /data-action="open:hello-world/);
 });
 
 test('a container’s files in FilePilot’s file pane: listed, read and written through docker exec', async () => {

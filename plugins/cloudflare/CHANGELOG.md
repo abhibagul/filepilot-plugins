@@ -1,5 +1,12 @@
 # Changes
 
+## 1.1.1
+
+- **Clear after changes**: when one site cannot be cleared (its token refused), the other sites are still cleared, and the result says which one was not.
+- **Warm-up** after clearing a whole site follows a sitemap index (WordPress's wp-sitemap.xml, Yoast's sitemap_index.xml) to its pages; before, only the home page was loaded. Pages load four at a time.
+- The **check cache status** block says an address that does not answer, or answers 4xx or 5xx, and still checks the others.
+- Its code is now made of modules (in `src/`), built into the one file FilePilot runs.
+
 ## 1.1.0
 
 - **All your sites, in several Cloudflare accounts**: one token per account (the panel → Tokens), sites listed together and grouped by account; each site uses the token that reaches it.

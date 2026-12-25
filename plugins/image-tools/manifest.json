@@ -1,7 +1,7 @@
 {
   "id": "com.filepilot.image-tools",
   "name": "Image tools",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Smaller and converted copies of images, made on your computer: web-sized copies, WebP, thumbnails, or your own size and kind, for chosen images or whole folders. Shows image sizes, and in workflows resizes before upload and stops images that are too big. The originals are never changed.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/image-tools",

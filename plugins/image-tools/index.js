@@ -1,34 +1,20 @@
-// Image tools: smaller and converted copies of images, made on your computer
-// (the images are not sent anywhere). The originals are never changed.
+// Image tools: built by scripts/bundle.mjs from plugins/image-tools/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
 
-FilePilotAPI.registerSetting('webSize', {
-  label: 'Web-sized copies',
-  type: 'number',
-  default: 1600,
-  help: 'Longest side in pixels, for “Make web-sized copies”.',
-  group: 'Quick commands',
-});
-FilePilotAPI.registerSetting('thumbSize', {
-  label: 'Thumbnails',
-  type: 'number',
-  default: 400,
-  help: 'Longest side in pixels, for “Make thumbnails”.',
-  group: 'Quick commands',
-});
-FilePilotAPI.registerSetting('quality', {
-  label: 'Quality of JPEG and WebP (1–100)',
-  type: 'number',
-  default: 82,
-  help: 'Lower is smaller; around 80 looks the same as the original on web pages.',
-  group: 'Quick commands',
-});
-FilePilotAPI.registerSetting('smaller', {
-  label: 'Never make a bigger file at the same size',
-  type: 'boolean',
-  default: true,
-  help: 'When the width and height stay the same: an image already small is copied as it is, and a copy in another kind that would be bigger is not saved.',
-  group: 'Quick commands',
-});
+// ── shared/errors.js (errorText, isStop) ──────────────────────────────────────
+
+// Errors as people read them.
+
+/** The message of an error (or of whatever was thrown). */
+const errorText = (e) => String((e && e.message) || e);
+
+/** Whether a run ended because the person pressed Stop (FilePilot's "Stopped…" error). */
+const isStop = (e) => /^Stopped/.test(errorText(e));
+
+// ── plugins/image-tools/src/images.js ─────────────────────────────────────────
+
+// Image files: their types, sizes from their first bytes, the names of copies; measuring a list of them.
 
 const TYPES = {
   jpg: 'image/jpeg',
@@ -49,14 +35,12 @@ const MAX_IMAGES = 5000;
 
 const name = (p) => String(p).split(/[/\\]/).pop();
 const typeOf = (path) => TYPES[(name(path).split('.').pop() || '').toLowerCase()] || null;
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
 const key = (p) => String(p).replace(/\\/g, '/').toLowerCase();
-const errorText = (e) => String((e && e.message) || e);
-const isStop = (e) => /^Stopped/.test(errorText(e));
 
 /** The name of the copy: photo.jpg + "-small" as WebP → photo-small.webp. */
 function copyPath(path, suffix, outType) {
+  // Next to the original, always: what is added to the name is not a way into another folder.
+  if (/[\\/]|\.\./.test(String(suffix || ''))) throw new Error('What is added to the name may not hold / \\ or ..');
   const base = path.replace(/\.[^./\\]+$/, '');
   const out = `${base}${suffix || ''}.${EXT[outType]}`;
   if (out.toLowerCase() === path.toLowerCase()) throw new Error('The copy would replace the original: add something to the name');
@@ -78,7 +62,7 @@ function fit(w, h, maxW, maxH) {
   return [Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale))];
 }
 
-/** Width and height from the file's first bytes (JPEG, PNG, GIF, BMP, WebP), as shown; or null. */
+/** Width and height from the file's first bytes (JPEG, PNG, GIF, BMP, WebP, AVIF), as shown; or null. */
 function dimensions(b) {
   if (!b || b.length < 24) return null;
   const u16 = (i) => (b[i] << 8) | b[i + 1];
@@ -103,6 +87,17 @@ function dimensions(b) {
     }
     if (chunk === 'VP8X') return { width: u24le(24) + 1, height: u24le(27) + 1 };
     return null;
+  }
+  // AVIF (HEIF boxes): the "ispe" property holds the width and height; a grid's tiles have their own, smaller.
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    let best = null;
+    for (let i = 8; i + 16 <= b.length && i < 65536; i++) {
+      if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65) {
+        const d = { width: u32(i + 8), height: u32(i + 12) };
+        if (!best || d.width * d.height > best.width * best.height) best = d;
+      }
+    }
+    return best;
   }
   // JPEG: look for the frame header (SOF0–SOF15, but not DHT, JPG or DAC).
   if (b[0] === 0xff && b[1] === 0xd8) {
@@ -152,14 +147,57 @@ function isCopy(path, suffixes) {
   return suffixes.some((s) => s && base.endsWith(s.toLowerCase()) && base.length > s.length);
 }
 
+/** Bytes and pixels of each image, read from its first bytes (nothing is decoded or changed). */
+async function measure(ctx, images) {
+  const list = [];
+  let stopped = false;
+  for (const [i, img] of images.entries()) {
+    if (!(await ctx.progress(i, images.length, name(img.path)))) {
+      stopped = true;
+      break;
+    }
+    try {
+      const bytes = await ctx.readFile(img.path);
+      const dim = dimensions(bytes);
+      list.push({ path: img.path, bytes: bytes.length, width: dim ? dim.width : 0, height: dim ? dim.height : 0, type: typeOf(img.path) });
+    } catch (e) {
+      if (isStop(e)) {
+        stopped = true;
+        break;
+      }
+      list.push({ path: img.path, error: errorText(e) });
+    }
+  }
+  return { list, stopped };
+}
+
+const pixels = (r) => (r.width ? `${r.width}×${r.height}` : 'size unknown');
+
+// ── shared/format.js (plural, size) ───────────────────────────────────────────
+
+// Numbers and sizes in words.
+
+/** "1 file", "2,500 files"; `many` for words that do not just take an s. */
+const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString('en')} ${n === 1 ? one : many}`;
+
+/** A file's size: "640 bytes", "12 KB", "3.4 MB", "2.1 GB". */
+const size = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
+
+// ── plugins/image-tools/src/copies.js ─────────────────────────────────────────
+
+// Making the copies: finding the images, decoding, resizing, saving, and the report.
+
 /**
  * The images to work on: the chosen files, and the images in the chosen
  * folders (with `subfolders`, also deeper; never in hidden folders).
  * `seen`: every file found in those folders, to know which copies exist.
+ * `unreadable`: folders inside that could not be read.
  */
 async function collect(ctx, files, { subfolders = true, skipCopies = [] } = {}) {
   const images = [];
   const seen = new Set();
+  /** Folders inside that could not be read (no permission): left out, not the end of the run. */
+  const unreadable = [];
   let more = false;
   for (const f of files) {
     if (!f.isDir) {
@@ -169,8 +207,16 @@ async function collect(ctx, files, { subfolders = true, skipCopies = [] } = {}) 
     const folders = [f.path];
     while (folders.length && !more) {
       const folder = folders.shift();
-      if (!(await ctx.progress(0, 0, `Looking for images in ${name(folder) || folder}`))) return { images, seen, more, stopped: true };
-      for (const e of await ctx.list(folder)) {
+      if (!(await ctx.progress(0, 0, `Looking for images in ${name(folder) || folder}`))) return { images, seen, more, unreadable, stopped: true };
+      let entries;
+      try {
+        entries = await ctx.list(folder);
+      } catch (e) {
+        if (isStop(e) || folder === f.path) throw e;
+        unreadable.push(folder);
+        continue;
+      }
+      for (const e of entries) {
         if (e.isDir) {
           if (subfolders && !e.name.startsWith('.')) folders.push(e.path);
           continue;
@@ -182,7 +228,7 @@ async function collect(ctx, files, { subfolders = true, skipCopies = [] } = {}) 
       }
     }
   }
-  return { images, seen, more, stopped: false };
+  return { images, seen, more, unreadable, stopped: false };
 }
 
 /** The picture, decoded the right way up (EXIF orientation). */
@@ -340,7 +386,7 @@ function report({ made, failed, notSaved, left, more, stopped, total, noun }) {
  */
 async function plan(ctx, files, options, { subfolders = true, skipDone = true } = {}) {
   const skipCopies = [...new Set([...OUR_SUFFIXES, options.suffix].filter(Boolean))];
-  const { images, seen, more, stopped } = await collect(ctx, files, { subfolders, skipCopies });
+  const { images, seen, more, unreadable, stopped } = await collect(ctx, files, { subfolders, skipCopies });
   const todo = [];
   let done = 0;
   const sameKind = new Map();
@@ -364,6 +410,7 @@ async function plan(ctx, files, options, { subfolders = true, skipDone = true } 
   if (done) left.push(`${plural(done, 'image already has', 'images already have')} this copy`);
   for (const [kind, n] of sameKind) left.push(`${plural(n, 'image is', 'images are')} already ${kind}`);
   if (notImages) left.push(plural(notImages, 'file is not an image', 'files are not images'));
+  if (unreadable.length) left.push(`${plural(unreadable.length, 'folder', 'folders')} could not be read (${unreadable.slice(0, 3).map(name).join(', ')}${unreadable.length > 3 ? ', …' : ''})`);
   return { todo, left, more, stopped };
 }
 
@@ -385,6 +432,10 @@ async function quick(ctx, options, noun) {
   if (stopped) return STOPPED;
   return makeCopies(ctx, todo, options, { left, more, noun });
 }
+
+// ── plugins/image-tools/src/commands.js ───────────────────────────────────────
+
+// Right-click commands: web copies, WebP copies, thumbnails, resize, image info.
 
 FilePilotAPI.registerCommand('web-copies', async (ctx) => {
   const max = await numberSetting('webSize', 1600);
@@ -546,32 +597,6 @@ FilePilotAPI.registerCommand('resize', async (ctx) => {
   return makeCopies(ctx, todo, options, { left, more });
 });
 
-/** Bytes and pixels of each image, read from its first bytes (nothing is decoded or changed). */
-async function measure(ctx, images) {
-  const list = [];
-  let stopped = false;
-  for (const [i, img] of images.entries()) {
-    if (!(await ctx.progress(i, images.length, name(img.path)))) {
-      stopped = true;
-      break;
-    }
-    try {
-      const bytes = await ctx.readFile(img.path);
-      const dim = dimensions(bytes);
-      list.push({ path: img.path, bytes: bytes.length, width: dim ? dim.width : 0, height: dim ? dim.height : 0, type: typeOf(img.path) });
-    } catch (e) {
-      if (isStop(e)) {
-        stopped = true;
-        break;
-      }
-      list.push({ path: img.path, error: errorText(e) });
-    }
-  }
-  return { list, stopped };
-}
-
-const pixels = (r) => (r.width ? `${r.width}×${r.height}` : 'size unknown');
-
 FilePilotAPI.registerCommand('info', async (ctx) => {
   const web = await numberSetting('webSize', 1600);
   const found = await collect(ctx, ctx.files, { subfolders: true });
@@ -593,11 +618,12 @@ FilePilotAPI.registerCommand('info', async (ctx) => {
     }),
   ];
   if (sorted.length > 30) details.push(`…and ${sorted.length - 30} smaller ones`);
+  if (found.unreadable.length) details.push({ text: `Not looked at: ${plural(found.unreadable.length, 'folder', 'folders')} could not be read (${found.unreadable.slice(0, 3).map(name).join(', ')})`, status: 'warn' });
   if (heavyCount) details.push(`Marked: wider or taller than ${Math.round(web * 1.5)} px, or over 1 MB. Resize or convert… makes them smaller.`);
   return {
     title: stopped ? `Stopped after ${plural(list.length, 'image', 'images')}` : `${plural(ok.length, 'image', 'images')}, ${size(total)}`,
     message: `${plural(ok.length, 'image', 'images')}, ${size(total)}${heavyCount ? `; ${heavyCount} worth making smaller` : ''}`,
-    status: heavyCount || found.more || stopped ? 'warn' : 'ok',
+    status: heavyCount || found.more || stopped || found.unreadable.length ? 'warn' : 'ok',
     stats: [
       { label: 'Images', value: ok.length },
       { label: 'All together', value: size(total) },
@@ -608,7 +634,9 @@ FilePilotAPI.registerCommand('info', async (ctx) => {
   };
 });
 
-// ── Workflow blocks ──────────────────────────────────────────────────────
+// ── plugins/image-tools/src/steps.js ──────────────────────────────────────────
+
+// Workflow blocks: resize, resize a folder, check sizes.
 
 function stepOptions(params) {
   return {
@@ -667,7 +695,7 @@ FilePilotAPI.registerStep('check-sizes', async (params, ctx) => {
     if (why.length) tooBig.push({ ...r, why });
   }
   const limit = [maxSide ? `${maxSide} px` : '', maxKB ? `${maxKB} KB` : ''].filter(Boolean).join(' or ');
-  const firstOnly = found.more ? ` (only the first ${MAX_IMAGES})` : '';
+  const firstOnly = `${found.more ? ` (only the first ${MAX_IMAGES})` : ''}${found.unreadable.length ? ` (${plural(found.unreadable.length, 'folder', 'folders')} could not be read)` : ''}`;
   if (!tooBig.length) return { message: `${plural(list.length, 'image', 'images')} checked${firstOnly}: none over ${limit}` };
   const look = params.fail ? 'error' : 'warn';
   /** @type {any[]} */
@@ -682,6 +710,40 @@ FilePilotAPI.registerStep('check-sizes', async (params, ctx) => {
     ],
     details,
   };
+});
+
+// ── plugins/image-tools/src/main.js ───────────────────────────────────────────
+
+// Image tools: smaller and converted copies of images, made on your computer
+// (the images are not sent anywhere). The originals are never changed.
+
+FilePilotAPI.registerSetting('webSize', {
+  label: 'Web-sized copies',
+  type: 'number',
+  default: 1600,
+  help: 'Longest side in pixels, for “Make web-sized copies”.',
+  group: 'Quick commands',
+});
+FilePilotAPI.registerSetting('thumbSize', {
+  label: 'Thumbnails',
+  type: 'number',
+  default: 400,
+  help: 'Longest side in pixels, for “Make thumbnails”.',
+  group: 'Quick commands',
+});
+FilePilotAPI.registerSetting('quality', {
+  label: 'Quality of JPEG and WebP (1–100)',
+  type: 'number',
+  default: 82,
+  help: 'Lower is smaller; around 80 looks the same as the original on web pages.',
+  group: 'Quick commands',
+});
+FilePilotAPI.registerSetting('smaller', {
+  label: 'Never make a bigger file at the same size',
+  type: 'boolean',
+  default: true,
+  help: 'When the width and height stay the same: an image already small is copied as it is, and a copy in another kind that would be bigger is not saved.',
+  group: 'Quick commands',
 });
 
 // Plugins → Image tools → Check: whether this computer can make each kind.

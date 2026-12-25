@@ -75,7 +75,7 @@ const within = (folder, p) => norm(p) === norm(folder) || norm(p).startsWith(`${
  * may throw to fail a connection, `pick` is what the person picks in the
  * file dialogs (null: cancels), `confirmImport: false` declines imports.
  */
-export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true, database = {} } = {}) {
+export async function loadPlugin({ files = {}, settings = {}, secrets = {}, http, ssh, dir, globals = {}, programs = [], platform = 'windows', launch, allowPrograms = true, connections = [], proxies = [], programOutput, git, confirmGit = true, database = {}, noAccess = [] } = {}) {
   // `dir`: another plugin folder (a URL or a path), e.g. a test fixture.
   const base = dir ? (dir instanceof URL ? dir : pathToFileURL(String(dir))) : root;
   const folder = base.href.endsWith('/') ? base : new URL(`${base.href}/`);
@@ -501,6 +501,8 @@ const FilePilotAPI = Object.freeze({
         if (!places.some((p) => onSide(p, sideOf(options)) && p.kind === 'folder' && within(p.path, path))) {
           throw new Error(`${manifest.name} may only list the folders it was given, not ${path}`);
         }
+        // A folder the test made unreadable (noAccess), as a server without permission says it.
+        if (noAccess.some((f) => norm(f).replace(/\/+$/, '') === norm(path).replace(/\/+$/, ''))) throw new Error(`Permission denied: ${path}`);
         // The files of the test, and the folders their paths go through.
         const base = norm(path).replace(/\/+$/, '');
         const out = new Map();
@@ -667,7 +669,8 @@ const FilePilotAPI = Object.freeze({
     place: (path, server = null) => ({ path, server }),
 
     /** Run a step with its values; { message, log }. A test run only calls steps with "changes": false. */
-    async runStep(id, params = {}, { testRun = false, changed = [], allowProduction = false } = {}) {
+    /** `without`: calls an older FilePilot does not have (e.g. ['importDatabase'] for 0.9.0); `stopAfter`: Stop after that many progress reports. */
+    async runStep(id, params = {}, { testRun = false, changed = [], allowProduction = false, without = [], stopAfter } = {}) {
       const def = (c.steps || []).find((s) => s.id === id);
       if (testRun && def?.changes !== false) throw new Error(`FilePilot does not call “${id}” in test runs: it does not say "changes": false`);
       const places = [];
@@ -680,8 +683,9 @@ const FilePilotAPI = Object.freeze({
         }
         if (f.type === 'connection' && v) sshServer ??= v;
       }
-      const { ctx, log, progress } = context(places, { testRun, mayChangeProduction: !!allowProduction, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction });
-      const r = await registered.steps.get(id)(params, ctx);
+      const { ctx, log, progress } = context(places, { testRun, mayChangeProduction: !!allowProduction, changed: permissions.has('uploads') ? changed : [] }, sshServer, { connection: null, step: true, allowProduction, stopAfter });
+      const given0 = without.length ? Object.freeze(Object.fromEntries(Object.entries(ctx).filter(([k]) => !without.includes(k)))) : ctx;
+      const r = await registered.steps.get(id)(params, given0);
       // Values for later steps: only those manifest.json declares ("outputs").
       const declared = (def?.outputs || []).map((o) => o.key);
       const given = r && typeof r === 'object' && r.values && typeof r.values === 'object' ? r.values : {};

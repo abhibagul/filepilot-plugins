@@ -1,5 +1,13 @@
 # Changes
 
+## 1.1.1
+
+- **AVIF images** are measured too: Image info and the size check give their width and height (before: "size unknown", and never too big).
+- A folder inside that cannot be read (no permission) is left out and said; before, it stopped the whole run.
+- What is added to a copy's name may not hold / \ or .., so a copy is always saved next to its original.
+- Counts of 1,000 or more are written with a thousands separator (2,500 images); sizes of a gigabyte or more in GB.
+- Its code is now made of modules (in `src/`), built into the one file FilePilot runs.
+
 ## 1.1.0
 
 - **Resize or convert…** shows the image's pixels and size and asks with tiles that say what each size becomes, buttons for the kind, a quality slider and More options; it remembers your choice.

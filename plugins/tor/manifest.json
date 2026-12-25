@@ -1,7 +1,7 @@
 {
   "id": "com.filepilot.tor",
   "name": "Tor",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Send the connections you choose, or all of them, through Tor: servers see a Tor address instead of yours, and you can get a new address at any time. Works with SFTP, FTP and cloud storage, also for syncs and the SSH terminal. Uses Tor Browser's Tor, or starts its own while FilePilot runs.",
   "author": "FilePilot",
   "homepage": "https://github.com/abhibagul/filepilot-plugins/tree/main/plugins/tor",

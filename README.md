@@ -8,6 +8,9 @@ Users can also point Settings at another catalogue URL, for example a private on
 filepilot-plugins/
 ├── registry.json                     ← the catalogue FilePilot reads
 ├── plugins/                          ← FilePilot's own plugins (see below)
+│   └── <folder>/src/*.js             ← a plugin's code, in modules (src/main.js first)
+├── shared/                           ← helpers several plugins use (HTML, counts and sizes, errors, a few at a time)
+├── scripts/bundle.mjs                ← builds each plugin's index.js from src/ and shared/
 ├── scripts/build-plugins.mjs         ← zips plugins/ into dist/ and updates their entries
 ├── scripts/test-plugins.mjs          ← tests of the plugins in plugins/
 ├── scripts/validate-registry.mjs     ← checks every entry
@@ -24,19 +27,27 @@ filepilot-plugins/
 | `plugins/putty` | PuTTY connector | open programs | Right-click "Open in PuTTY" on SFTP folders: signed in, in that folder |
 | `plugins/tor` | Tor | internet, open programs, route connections | The Tor panel: chosen connections (or all) through Tor, a new address on demand; workflow blocks |
 | `plugins/git` | Git - FilePilot | run git (read; changes confirmed) | A Git bar above Git folders, a History tab with compare, file history, links to GitHub/GitLab/Bitbucket |
+| `plugins/docker` | Containers for Docker | SSH commands | The Docker side panel (a server's containers) and a tab per server: overview, containers, Compose projects, images, volumes and clean-up; a container's files in the file pane; workflow blocks |
 | `plugins/database` | Database explorer | open databases, read and write files | MySQL, MariaDB, PostgreSQL and SQLite through SSH or directly: tables, rows, SQL, exports, backups, imports, find and replace; right-click "Open this site's database"; workflow blocks |
 
-`drafts/` holds plugins that are ready but not in the catalogue yet (Open in Terminal, Editor over SSH, Compare files, Containers for Docker); move one into `plugins/` to list it.
+`drafts/` holds plugins that are ready but not in the catalogue yet (Open in Terminal, Editor over SSH, Compare files); move one into `plugins/` to list it.
 
 Each folder has a README for users. To change one:
 
 ```sh
-node --test scripts/test-plugins.mjs      # the plugins' tests
+node scripts/bundle.mjs                   # index.js again from src/ (after changing src/ or shared/)
+node --test scripts/test-plugins.mjs scripts/tests/*.test.mjs   # the plugins' tests
 node scripts/build-plugins.mjs            # dist/<id>-<version>.zip and their registry entries
 node scripts/validate-registry.mjs --local  # check the entries against dist/ before release
 ```
 
 To try the catalogue before publishing it, run `node scripts/serve-local.mjs` and, in FilePilot started with `npm run tauri dev`, set **Plugins → ⋯ → Plugin catalogue…** to `http://127.0.0.1:8787/registry.json` (development builds only; released FilePilot takes https catalogues only).
+
+### A plugin's code
+
+FilePilot runs one file, the plugin's `index.js`. The plugins here are written as modules in `src/` (its entry is `src/main.js`) and use the helpers in `shared/`; `node scripts/bundle.mjs` joins them into `index.js`, a readable file with their comments, which is what the zip holds and what reviewers read. Never change `index.js` by hand: the tests and `build-plugins.mjs` refuse one that is not what its modules build.
+
+Modules use plain `import { a, b } from './x.js'` (paths in this repository), `import './x.js'` for a module that only registers things, `export` before a declaration and `export { a, b }`. Once joined they share one scope, so the bundler also refuses: two modules declaring the same top-level name, a module using another's name without importing it, importing what is not exported or not used, changing an imported name (export a function that does), and top-level code nothing uses. What a plugin does not use of `shared/` is left out of its file. A plugin from someone else may keep a single `index.js` and no `src/`.
 
 Raise `version` in the plugin's `manifest.json` for every change. Then publish a GitHub release named `<folder>-v<version>` (for example `cloudflare-v1.0.1`) with the zip from `dist/` attached, and merge the registry change after the release exists, because FilePilot and the `validate` check download from the release.
 

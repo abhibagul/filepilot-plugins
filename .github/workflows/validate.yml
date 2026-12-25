@@ -2,10 +2,10 @@ name: validate
 
 on:
   pull_request:
-    paths: ['registry.json', 'plugins/**', 'scripts/**']
+    paths: ['registry.json', 'plugins/**', 'shared/**', 'scripts/**']
   push:
     branches: [main]
-    paths: ['registry.json', 'plugins/**', 'scripts/**']
+    paths: ['registry.json', 'plugins/**', 'shared/**', 'scripts/**']
   schedule:
     - cron: '0 6 * * 1'
 

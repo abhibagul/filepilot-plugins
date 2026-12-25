@@ -81,8 +81,8 @@ function web({ down = false, logPublic = true } = {}) {
 const CONN = (production = false) => ({ id: 'p1', name: 'Shop', website: { url: 'https://shop.example.com', root: ROOT }, production });
 const folder = (path = ROOT) => [{ path, isDir: true }];
 
-async function plugin({ files = site(), http = web().http, ssh } = {}) {
-  return loadPlugin({ dir, files, http, ssh });
+async function plugin({ files = site(), http = web().http, ssh, noAccess } = {}) {
+  return loadPlugin({ dir, files, http, ssh, noAccess });
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -169,6 +169,15 @@ test('Check this site: updates from WordPress.org, debug mode, a public debug.lo
   assert.deepEqual(Object.keys(p.record.written), []);
 });
 
+test('Check this site: a plugin folder that cannot be read is left out, not the end of the check', async () => {
+  const w = web();
+  const http = (url, o) => (url.includes('/plugins/update-check/') ? { status: 200, body: JSON.stringify({ plugins: { 'akismet/akismet.php': { new_version: '5.4' } } }) } : w.http(url, o));
+  const p = await plugin({ http, noAccess: [`${ROOT}/wp-content/plugins/shop`] });
+  const o = (await p.runCommand('check', folder(), { server: 'Shop', connection: CONN() })).outcome;
+  assert.equal(o.stats.find((s) => s.label === 'Plugins').value, 2);
+  assert.match(o.title, /^shop\.example\.com: 2 updates/);
+});
+
 test('Check this site from wp-config.php or wp-content too; not on other folders', async () => {
   const p = await plugin();
   const fromConfig = await p.runCommand('check', [`${ROOT}/wp-config.php`], { server: 'Shop', connection: CONN() });
@@ -246,13 +255,15 @@ test('Show PHP errors: counts, worst first, and how to turn the log on when ther
 // ── WP-CLI over SSH ─────────────────────────────────────────────────────
 
 /** A server with WP-CLI: answers by command, and remembers what ran. */
-function server({ backupFails = false, active = 'akismet\nlitespeed-cache\n' } = {}) {
+function server({ backupFails = false, active = 'akismet\nlitespeed-cache\n', insideSite = false } = {}) {
   const ran = [];
   const ssh = (cmd) => {
     ran.push(cmd);
     const wpArgs = (cmd.match(/ && wp (.*)$/) || [])[1] || '';
     if (/^wc -c/.test(cmd)) return '1048576\n';
-    if (/^mkdir|^gzip/.test(cmd)) return '';
+    // The backup's folder and the site's, as the server resolves them (~, links).
+    if (/^mkdir/.test(cmd)) return insideSite ? `${ROOT}/backups\n${ROOT}\n` : `/home/shop/wp-backups\n${ROOT}\n`;
+    if (/^gzip/.test(cmd)) return '';
     if (wpArgs.startsWith('db export')) return backupFails ? 'Error: Access denied for user' : '';
     if (wpArgs === 'core version') return '6.7.1\n';
     if (wpArgs.startsWith('core check-update')) return '[{"version":"6.8","update_type":"minor","package_url":"x"}]';
@@ -273,6 +284,15 @@ test('SSH commands on FTP say what they need', async () => {
   assert.match(noWp.outcome.message, /WP-CLI \(the wp command\) is not on this server/);
 });
 
+test('Back up the database: a ~ path that is inside the site on the server is refused (nothing exported)', async () => {
+  const s = server({ insideSite: true });
+  const p = await plugin({ ssh: s.ssh });
+  const r = await p.runCommand('backup-db', folder(), { server: 'Shop', connection: CONN(), answers: { file: '~/site/backups/shop.sql.gz' } });
+  assert.equal(r.outcome.status, 'error');
+  assert.match(r.outcome.message, /is inside the site’s folder \(\/var\/www\/site\): anyone could download/);
+  assert.deepEqual(s.wp(), [], 'no export ran');
+});
+
 test('Back up the database: outside the site, packed, with its size', async () => {
   const s = server();
   const p = await plugin({ ssh: s.ssh });
@@ -280,7 +300,7 @@ test('Back up the database: outside the site, packed, with its size', async () =
   assert.match(inside.outcome.message, /anyone could download/);
   const r = await p.runCommand('backup-db', folder(), { server: 'Shop', connection: CONN(), answers: { file: '~/wp-backups/shop.sql.gz' } });
   assert.match(r.asked[0].fields[0].default, /^~\/wp-backups\/shop\.example\.com-\d{4}-\d{2}-\d{2}\.sql\.gz$/);
-  assert.deepEqual(s.ran.slice(-4), [`mkdir -p "$HOME"/'wp-backups'`, `cd '${ROOT}' && { command -v wp >/dev/null 2>&1 || { echo FILEPILOT_NO_WP; exit 0; }; } && wp db export "$HOME"/'wp-backups/shop.sql' --quiet`, `gzip -f "$HOME"/'wp-backups/shop.sql'`, `wc -c < "$HOME"/'wp-backups/shop.sql.gz'`]);
+  assert.deepEqual(s.ran.slice(-4), [`mkdir -p "$HOME"/'wp-backups' && cd "$HOME"/'wp-backups' && pwd -P && cd '${ROOT}' && pwd -P`, `cd '${ROOT}' && { command -v wp >/dev/null 2>&1 || { echo FILEPILOT_NO_WP; exit 0; }; } && wp db export "$HOME"/'wp-backups/shop.sql' --quiet`, `gzip -f "$HOME"/'wp-backups/shop.sql'`, `wc -c < "$HOME"/'wp-backups/shop.sql.gz'`]);
   assert.equal(r.outcome.title, 'Database backed up');
   assert.equal(r.outcome.stats[0].value, '1.0 MB');
 });
@@ -369,7 +389,7 @@ test('blocks: update only the plugins, over SSH', async () => {
 
 test('the manifest: icon, version, permissions, commands on site folders', async () => {
   const m = JSON.parse(await readFile(new URL('manifest.json', dir), 'utf8'));
-  assert.equal(m.version, '1.1.0');
+  assert.equal(m.version, '1.1.1');
   assert.equal(m.icon, 'icon.png');
   assert.equal(m.min_app_version, '0.7.0');
   assert.deepEqual(m.permissions, ['files:read', 'files:write', 'network', 'ssh']);

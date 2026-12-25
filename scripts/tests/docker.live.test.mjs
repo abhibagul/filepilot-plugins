@@ -54,9 +54,9 @@ test('a real Docker: the side panel, the overview, every view of a container, th
   let r = await P.renderPanel('docker', place);
   noError(r, 'overview');
   assert.match(words(r), /Docker \d+\.\d+\.\d+ Compose \d/);
-  assert.match(words(r), /sick unhealthy busybox\S* Its health check \(false\) has failed \d+ times in a row, every 5 s\./);
+  assert.match(words(r), /sick unhealthy busybox\S* Its health check \(false\) has failed [\d,]+ times in a row, every 5 s\./);
   // Read between two of its starts, it is "exited (1)".
-  assert.match(words(r), /crashy (restarting busybox\S* Exits with code 1 a moment after it starts; Docker has restarted it \d+ times?\.|exited \(1\) busybox\S* Stopped with exit code 1)[^.]*\.? last log line: (oops|starting)/);
+  assert.match(words(r), /crashy (restarting busybox\S* Exits with code 1 a moment after it starts; Docker has restarted it [\d,]+ times?\.|exited \(1\) busybox\S* Stopped with exit code 1)[^.]*\.? last log line: (oops|starting)/);
   assert.match(words(r), /CPU \d+(\.\d)?% of \d+ CPUs/);
   assert.match(words(r), /Everything running here/);
   // Its lines grow as it is read again.
@@ -84,7 +84,7 @@ test('a real Docker: the side panel, the overview, every view of a container, th
 
   r = await A('open:sick');
   r = await A('view:health');
-  assert.match(words(r), /Health check failed \d+ times? in a row Runs false Every 5 s/);
+  assert.match(words(r), /Health check failed [\d,]+ times? in a row Runs false Every 5 s/);
   r = await A('open:shop-web-1');
   assert.match(words(r), /Health check All .* every \d+ s/);
 

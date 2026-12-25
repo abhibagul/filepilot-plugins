@@ -160,6 +160,8 @@ test('reading the repository text: status, log, files and remote addresses', () 
     branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1, gone: false, changed: 2, untracked: 1, conflicts: 1,
   });
   assert.equal(H.parseStatus('## HEAD (no branch)\n').branch, null);
+  assert.deepEqual(plain(H.parseStatus('## release-0.9...origin/release-0.9 [behind 3]\n')).upstream, 'origin/release-0.9');
+  assert.equal(H.parseStatus('## v1.2.x\n').branch, 'v1.2.x');
   assert.equal(H.parseStatus('## No commits yet on main\n').branch, 'main');
   assert.equal(H.parseStatus('## feature...origin/feature [gone]\n').gone, true);
   const web = (u) => { const w = H.webOf(u); return w && [w.host, w.base, w.commit('abc'), w.file('abc', 'a/b.php')]; };
@@ -168,6 +170,9 @@ test('reading the repository text: status, log, files and remote addresses', () 
   assert.deepEqual(plain(web('ssh://git@bitbucket.org:22/team/repo.git')), ['Bitbucket', 'https://bitbucket.org/team/repo', '/commits/abc', '/src/abc/a/b.php']);
   assert.equal(web('git@codeberg.org:me/x.git')[0], 'codeberg.org');
   assert.equal(H.webOf(''), null);
+  // git's errors quote the remote: its user and token are not shown.
+  assert.equal(H.hideCredentials("fatal: unable to access 'https://abhi:ghp_Secret123@github.com/a/b.git/': 403"), "fatal: unable to access 'https://***@github.com/a/b.git/': 403");
+  assert.equal(H.hideCredentials('ssh://git@host:22/x and https://github.com/a/b'), 'ssh://***@host:22/x and https://github.com/a/b');
   assert.deepEqual(plain(H.parseFiles('R100\told/a.js\tnew/a.js\nM\tb.txt\nA\tc.png', '0\t0\told/a.js => new/a.js\n3\t1\tb.txt\n-\t-\tc.png')), [
     { status: 'R', path: 'new/a.js', from: 'old/a.js', add: 0, del: 0, binary: false },
     { status: 'M', path: 'b.txt', from: 'b.txt', add: 3, del: 1, binary: false },
@@ -345,6 +350,13 @@ test('reading changes and branches text', () => {
     { code: 'R', staged: true, path: 'new.txt', from: 'old.txt' },
     { code: 'U', staged: true, path: 'd.txt', from: 'd.txt' },
     { code: 'D', staged: false, path: 'e.txt', from: 'e.txt' },
+  ]);
+  // -z: names as they are (a quote, a backslash, " -> " in a name), a rename's old name after it.
+  assert.deepEqual(plain(H.parseChanges('## main\0 M say "hi".txt\0R  new.txt\0old.txt\0?? a -> b.txt\0 M dir\\x.txt\0')), [
+    { code: 'M', staged: false, path: 'say "hi".txt', from: 'say "hi".txt' },
+    { code: 'R', staged: true, path: 'new.txt', from: 'old.txt' },
+    { code: '?', staged: false, path: 'a -> b.txt', from: 'a -> b.txt' },
+    { code: 'M', staged: false, path: 'dir\\x.txt', from: 'dir\\x.txt' },
   ]);
   const S = '\x1f';
   const b = H.parseBranches([

@@ -57,6 +57,16 @@ const webpL = (w, h) => {
 };
 const webpLossy = (w, h) => riff('VP8 ', [0, 0, 0, 0x9d, 0x01, 0x2a, ...le16(w), ...le16(h)]);
 
+/** An AVIF file's first bytes: ftyp, then an "ispe" property for each size (a grid: its tiles, then the whole). */
+function avif(sizes) {
+  const parts = [[0, 0, 0, 24], ...'ftypavif'.split('').map((c) => [c.charCodeAt(0)]), [0, 0, 0, 0], ...'mif1avif'.split('').map((c) => [c.charCodeAt(0)])];
+  for (const [w, h] of sizes) {
+    const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    parts.push([0, 0, 0, 20], [...'ispe'].map((c) => c.charCodeAt(0)), [0, 0, 0, 0], u32(w), u32(h));
+  }
+  return new Uint8Array(parts.flat());
+}
+
 /**
  * The browser's image parts, as far as the plugin uses them: pictures are
  * "decoded" from their header, and a saved copy's size follows its pixels,
@@ -92,9 +102,9 @@ function browser({ cannot = [] } = {}) {
   return { globals: { OffscreenCanvas, createImageBitmap }, saved, decoded };
 }
 
-async function plugin({ files = {}, settings = {}, cannot } = {}) {
+async function plugin({ files = {}, settings = {}, cannot, noAccess } = {}) {
   const b = browser({ cannot });
-  const p = await loadPlugin({ dir, files, settings, globals: b.globals });
+  const p = await loadPlugin({ dir, files, settings, globals: b.globals, noAccess });
   return { ...p, saved: b.saved, decoded: b.decoded };
 }
 const written = (p) => Object.keys(p.record.written).sort();
@@ -117,6 +127,8 @@ test('names of copies, kinds and sizes', () => {
   assert.equal(H.isCopy('/a/photo-web.jpg', ['-web']), true);
   assert.equal(H.isCopy('/a/-web.jpg', ['-web']), false);
   assert.equal(H.isCopy('/a/cobweb.jpg', ['-web']), false);
+  assert.throws(() => H.copyPath('/a/photo.jpg', '/../../etc/x', 'image/jpeg'), /may not hold/);
+  assert.throws(() => H.copyPath('/a/photo.jpg', '..', 'image/png'), /may not hold/);
   assert.deepEqual([...H.sizeBox({ size: 'custom', width: 800, height: '' }, { web: 1600, thumb: 400 })], [800, 0]);
 });
 
@@ -131,7 +143,23 @@ test('reads width and height of every kind from the first bytes', () => {
   assert.deepEqual({ ...H.dimensions(webpX(2000, 1000)) }, { width: 2000, height: 1000 });
   assert.deepEqual({ ...H.dimensions(webpL(300, 150)) }, { width: 300, height: 150 });
   assert.deepEqual({ ...H.dimensions(webpLossy(1024, 768)) }, { width: 1024, height: 768 });
+  assert.deepEqual({ ...H.dimensions(avif([[1920, 1080]])) }, { width: 1920, height: 1080 });
+  // A grid: its tiles' sizes come first, the whole picture's is the biggest.
+  assert.deepEqual({ ...H.dimensions(avif([[512, 512], [4096, 2048]])) }, { width: 4096, height: 2048 });
   assert.equal(H.dimensions(new TextEncoder().encode('not a picture at all, just text')), null);
+});
+
+test('a folder inside that cannot be read is left out, and said', async () => {
+  const p = await plugin({
+    files: { '/pics/a.png': png(3000, 2000, 2_000_000), '/pics/locked/b.png': png(10, 10, 100) },
+    noAccess: ['/pics/locked'],
+  });
+  const info = (await p.runCommand('info', [{ path: '/pics', isDir: true }])).outcome;
+  assert.equal(info.status, 'warn');
+  assert.ok(info.details.some((d) => typeof d === 'object' && /1 folder could not be read \(locked\)/.test(d.text)), JSON.stringify(info.details));
+  const made = (await p.runCommand('web-copies', [{ path: '/pics', isDir: true }])).outcome;
+  assert.deepEqual(written(p), ['/pics/a-web.png']);
+  assert.ok(made.details.some((d) => /Left out: .*1 folder could not be read \(locked\)/.test(typeof d === 'string' ? d : d.text)), JSON.stringify(made.details));
 });
 
 // ── Quick commands ──────────────────────────────────────────────────────
@@ -399,7 +427,7 @@ test('step: Check image sizes warns, or stops the workflow, and runs in test run
 
 test('the manifest: icon, version, blocks and commands', async () => {
   const manifest = JSON.parse(await readFile(new URL('manifest.json', dir), 'utf8'));
-  assert.equal(manifest.version, '1.1.0');
+  assert.equal(manifest.version, '1.1.1');
   assert.equal(manifest.icon, 'icon.png');
   assert.equal(manifest.min_app_version, '0.7.0');
   assert.deepEqual(manifest.permissions, ['files:read', 'files:write']);

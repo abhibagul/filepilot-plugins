@@ -1,34 +1,179 @@
-// Containers for Docker: the containers, Compose projects, images, volumes
-// and networks of the SSH server you are on. A side panel follows that
-// server; a tab per server has a list of its containers on the left and
-// tabs of its own on the right: an overview, a container (its log, details,
-// CPU and memory, processes and files), a Compose project (its services,
-// their log, its compose.yaml), images with volumes, networks and clean-up,
-// Run a container, and what happened. Everything runs over SSH with the
-// docker command. Workflow blocks restart, update and run commands.
+// Containers for Docker: built by scripts/bundle.mjs from plugins/docker/src/ and shared/.
+// Change those modules, not this file, then run: node scripts/bundle.mjs
+'use strict';
 
-FilePilotAPI.registerSetting('sudo', {
-  label: 'Run docker with sudo',
-  type: 'select',
-  default: 'auto',
-  options: [
-    { value: 'auto', label: 'When needed (if sudo needs no password)' },
-    { value: 'never', label: 'Never' },
-    { value: 'always', label: 'Always' },
-  ],
-  help: 'Users in the docker group need no sudo. "When needed" tries sudo -n only when docker says permission denied.',
-});
+// ── shared/html.js (esc, btn, notice) ─────────────────────────────────────────
 
-// ── Helpers (exported for tests) ──────────────────────────────────────────
+// Writing the HTML of panels, side panels and previews.
 
+/** Text made safe inside HTML, also inside an attribute's quotes. */
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+/** A button that runs an action of the panel. `label` is HTML. */
+const btn = (action, label, extra = '') => `<button data-action="${esc(action)}" ${extra}>${label}</button>`;
+
+/** A note at the top of a panel: { kind: 'error' | 'ok' | 'warn' | 'info', text }, or nothing. */
+const notice = (n) => (n ? `<div class="fp-notice ${n.kind === 'error' ? 'error' : n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : ''}">${esc(n.text)}</div>` : '');
+
+// ── shared/format.js (plural) ─────────────────────────────────────────────────
+
+// Numbers and sizes in words.
+
+/** "1 file", "2,500 files"; `many` for words that do not just take an s. */
+const plural = (n, one, many = one + 's') => `${Number(n).toLocaleString('en')} ${n === 1 ? one : many}`;
+
+// ── plugins/docker/src/words.js ───────────────────────────────────────────────
+
+// Sizes, times and states in words.
+
+const UNITS = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4 };
+
+/** "1.703MiB", "456MB", "12.3kB", "0B" → bytes. */
+function parseSize(s) {
+  const m = String(s || '')
+    .trim()
+    .match(/^([\d.]+)\s*([kmgt]?i?b?)$/i);
+  if (!m) return 0;
+  let u = (m[2] || 'b').toLowerCase();
+  if (!u.endsWith('b')) u += 'b';
+  return Number(m[1]) * (UNITS[u] || 1);
+}
+
+/** Bytes for people: "456 MB", "9.6 MB", "114 kB". */
+function human(n) {
+  if (!(n > 0)) return '0 B';
+  const u = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) {
+    n /= 1000;
+    i++;
+  }
+  return `${n >= 100 || i === 0 ? Math.round(n) : Number(n.toFixed(1))} ${u[i]}`;
+}
+
+/** A length of time in words: "6 minutes", "2 days". */
+function span(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return plural(s, 'second');
+  const m = Math.round(s / 60);
+  if (m < 60) return plural(m, 'minute');
+  const h = Math.round(m / 60);
+  if (h < 48) return plural(h, 'hour');
+  const d = Math.round(h / 24);
+  if (d < 60) return plural(d, 'day');
+  if (d < 730) return plural(Math.round(d / 30), 'month');
+  return plural(Math.round(d / 365), 'year');
+}
+
+/** Nanoseconds (Docker's health check times) as "5 s" or "2 min". */
+function nsText(ns) {
+  const s = Math.round(Number(ns || 0) / 1e9);
+  if (!s) return '';
+  return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`;
+}
+
+const two = (n) => String(n).padStart(2, '0');
+/** A date as this computer's clock: "10:38:01", with the day when not today. */
+function clock(d, withSeconds = true) {
+  const x = new Date(d);
+  if (Number.isNaN(x.getTime())) return '';
+  const t = `${two(x.getHours())}:${two(x.getMinutes())}${withSeconds ? ':' + two(x.getSeconds()) : ''}`;
+  const now = new Date();
+  return x.toDateString() === now.toDateString() ? t : `${x.toLocaleString('en', { month: 'short' })} ${x.getDate()} ${t}`;
+}
+
+/** What is wrong with a container, if anything. */
+function problemOf(c) {
+  if (c.health === 'unhealthy') return { kind: 'unhealthy', label: 'unhealthy', tone: 'bad' };
+  if (c.state === 'restarting') return { kind: 'restarting', label: 'restarting', tone: 'warn' };
+  if (c.state === 'dead') return { kind: 'dead', label: 'dead', tone: 'bad' };
+  // Stopped by docker stop (0, or 137 / 143 when killed after its time) is not a problem.
+  if (c.state === 'exited' && c.exitCode !== null && ![0, 130, 137, 143].includes(c.exitCode)) return { kind: 'failed', label: `exited (${c.exitCode})`, tone: 'bad' };
+  return null;
+}
+
+/** A container's colour: ok, warn, bad or off. */
+function toneOf(c) {
+  const p = problemOf(c);
+  if (p) return p.tone;
+  if (c.state === 'running') return 'ok';
+  if (c.state === 'paused' || c.health === 'starting') return 'warn';
+  return 'off';
+}
+
+/** A container's state in a few words: "healthy · 4 min", "up 2 h", "exited (0) · 2 h ago". */
+function shortState(c) {
+  const p = problemOf(c);
+  if (p) return p.label;
+  if (c.state === 'paused') return 'paused';
+  const short = (s) =>
+    s
+      .replace(/^About an? /i, '1 ')
+      .replace(/^Less than a second/i, '0 s')
+      .replace(/ seconds?/, ' s')
+      .replace(/ minutes?/, ' min')
+      .replace(/ hours?/, ' h')
+      .replace(/ days?/, ' d')
+      .replace(/ weeks?/, ' wk')
+      .replace(/ months?/, ' mo');
+  if (c.state === 'running') {
+    const up = /^Up (.+?)(?: \(|$)/i.exec(c.status);
+    const t = up ? short(up[1]) : '';
+    return c.health === 'healthy' ? `healthy${t ? ` · ${t}` : ''}` : `up${t ? ` ${t}` : ''}`;
+  }
+  const ago = /\)\s+(.+?) ago/.exec(c.status);
+  return `${c.exitCode !== null ? `exited (${c.exitCode})` : c.state}${ago ? ` · ${short(ago[1])} ago` : ''}`;
+}
+
+// ── plugins/docker/src/parse.js ───────────────────────────────────────────────
+
+// Reading what docker prints: JSON lines, containers, projects, logs, processes, events, disk use, a dry run, file listings.
 
 /** `s` as one word for a POSIX shell. */
 function sh(s) {
   const t = String(s);
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * A command line as words, as a shell splits it ('…' and "…" keep spaces, \ takes the next sign as it is):
+ * for the command of `docker run`, so each word goes to the container and nothing of it runs on the server.
+ */
+function shellWords(s) {
+  const out = [];
+  let cur = '';
+  let word = false;
+  let q = '';
+  const t = String(s || '');
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q === "'") {
+      if (c === "'") q = '';
+      else cur += c;
+    } else if (q === '"') {
+      if (c === '"') q = '';
+      else if (c === '\\' && '"\\$`'.includes(t[i + 1] || '')) cur += t[++i];
+      else cur += c;
+    } else if (c === "'" || c === '"') {
+      q = c;
+      word = true;
+    } else if (c === '\\' && i + 1 < t.length) {
+      cur += t[++i];
+      word = true;
+    } else if (/\s/.test(c)) {
+      if (word) out.push(cur);
+      cur = '';
+      word = false;
+    } else {
+      cur += c;
+      word = true;
+    }
+  }
+  if (q) throw new Error(`A ${q === '"' ? 'double' : 'single'} quote in the command is not closed`);
+  if (word) out.push(cur);
+  return out;
 }
 
 /** Lines of `docker … --format '{{json .}}'` as objects (other lines, e.g. warnings, left out). */
@@ -155,89 +300,12 @@ function envOf(inspect, shown) {
   });
 }
 
-const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
-
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 function checkName(name, what = 'container') {
   const n = String(name || '').trim();
   if (!NAME.test(n) && !/^[0-9a-f]{12,64}$/.test(n)) throw new Error(`“${name}” is not a ${what} name`);
   return n;
-}
-
-const UNITS = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3, tib: 1024 ** 4 };
-
-/** "1.703MiB", "456MB", "12.3kB", "0B" → bytes. */
-function parseSize(s) {
-  const m = String(s || '')
-    .trim()
-    .match(/^([\d.]+)\s*([kmgt]?i?b?)$/i);
-  if (!m) return 0;
-  let u = (m[2] || 'b').toLowerCase();
-  if (!u.endsWith('b')) u += 'b';
-  return Number(m[1]) * (UNITS[u] || 1);
-}
-
-/** Bytes for people: "456 MB", "9.6 MB", "114 kB". */
-function human(n) {
-  if (!(n > 0)) return '0 B';
-  const u = ['B', 'kB', 'MB', 'GB', 'TB'];
-  let i = 0;
-  while (n >= 1000 && i < u.length - 1) {
-    n /= 1000;
-    i++;
-  }
-  return `${n >= 100 || i === 0 ? Math.round(n) : Number(n.toFixed(1))} ${u[i]}`;
-}
-
-/** A length of time in words: "6 minutes", "2 days". */
-function span(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return plural(s, 'second');
-  const m = Math.round(s / 60);
-  if (m < 60) return plural(m, 'minute');
-  const h = Math.round(m / 60);
-  if (h < 48) return plural(h, 'hour');
-  const d = Math.round(h / 24);
-  if (d < 60) return plural(d, 'day');
-  if (d < 730) return plural(Math.round(d / 30), 'month');
-  return plural(Math.round(d / 365), 'year');
-}
-
-/** Nanoseconds (Docker's health check times) as "5 s" or "2 min". */
-function nsText(ns) {
-  const s = Math.round(Number(ns || 0) / 1e9);
-  if (!s) return '';
-  return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`;
-}
-
-const two = (n) => String(n).padStart(2, '0');
-/** A date as this computer's clock: "10:38:01", with the day when not today. */
-function clock(d, withSeconds = true) {
-  const x = new Date(d);
-  if (Number.isNaN(x.getTime())) return '';
-  const t = `${two(x.getHours())}:${two(x.getMinutes())}${withSeconds ? ':' + two(x.getSeconds()) : ''}`;
-  const now = new Date();
-  return x.toDateString() === now.toDateString() ? t : `${x.toLocaleString('en', { month: 'short' })} ${x.getDate()} ${t}`;
-}
-
-/** What is wrong with a container, if anything. */
-function problemOf(c) {
-  if (c.health === 'unhealthy') return { kind: 'unhealthy', label: 'unhealthy', tone: 'bad' };
-  if (c.state === 'restarting') return { kind: 'restarting', label: 'restarting', tone: 'warn' };
-  if (c.state === 'dead') return { kind: 'dead', label: 'dead', tone: 'bad' };
-  // Stopped by docker stop (0, or 137 / 143 when killed after its time) is not a problem.
-  if (c.state === 'exited' && c.exitCode !== null && ![0, 130, 137, 143].includes(c.exitCode)) return { kind: 'failed', label: `exited (${c.exitCode})`, tone: 'bad' };
-  return null;
-}
-
-/** A container's colour: ok, warn, bad or off. */
-function toneOf(c) {
-  const p = problemOf(c);
-  if (p) return p.tone;
-  if (c.state === 'running') return 'ok';
-  if (c.state === 'paused' || c.health === 'starting') return 'warn';
-  return 'off';
 }
 
 /** Warnings and errors in log lines. */
@@ -247,6 +315,9 @@ function levelOf(line) {
   return '';
 }
 
+/** A log line that starts with its own date and time: "2026-12-25 10:38:01", "[2026/12/25 4:13:59]" (MariaDB pads the hour with a space). */
+const OWN_TIME = /^\[?\d{4}[-/]\d\d[-/]\d\d[ T]+\d{1,2}:\d\d/;
+
 /** `docker logs --timestamps` lines: { at, text, level }; a line with its own date and time is not given Docker's. */
 function parseLog(raw) {
   return String(raw || '')
@@ -255,7 +326,7 @@ function parseLog(raw) {
     .map((l) => {
       const m = l.match(/^(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))\s(.*)$/);
       const text = m ? m[2] : l;
-      const own = /^\[?\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d/.test(text);
+      const own = OWN_TIME.test(text);
       return { at: m && !own ? clock(m[1]) : '', text, level: levelOf(text), code: httpCode(text) };
     });
 }
@@ -309,14 +380,14 @@ function describeEvent(e) {
   const who = /^sha256:[0-9a-f]+$/.test(raw) || /^[0-9a-f]{64}$/.test(raw) ? raw.replace(/^sha256:/, '').slice(0, 12) : raw;
   const act = String(e.Action || e.status || '');
   const at = Number(e.time) * 1000 || Date.now();
-  if (e.Type === 'image') return { at, who, what: act === 'pull' ? 'image pulled' : act === 'delete' ? 'image removed' : `image: ${act}`, tone: act === 'pull' ? 'info' : 'off' };
+  if (e.Type === 'image') return { at, who, kind: 'image', what: act === 'pull' ? 'image pulled' : act === 'delete' ? 'image removed' : `image: ${act}`, tone: act === 'pull' ? 'info' : 'off' };
   if (act.startsWith('health_status')) {
     const st = act.split(':').slice(1).join(':').trim();
-    return { at, who, what: `health check: ${st}`, tone: st === 'healthy' ? 'ok' : 'bad' };
+    return { at, who, kind: 'container', what: `health check: ${st}`, tone: st === 'healthy' ? 'ok' : 'bad' };
   }
   const code = a.exitCode;
   const words = { create: ['made', 'info'], start: ['started', 'ok'], die: [code && code !== '0' ? `stopped with exit code ${code}` : 'stopped', code && !['0', '137', '143'].includes(code) ? 'warn' : 'off'], pause: ['paused', 'warn'], unpause: ['resumed', 'ok'], oom: ['ran out of memory', 'bad'], destroy: ['removed', 'off'], rename: [`renamed${a.oldName ? ` (was ${String(a.oldName).replace(/^\//, '')})` : ''}`, 'info'], update: ['settings changed', 'info'] }[act] || [act, 'off'];
-  return { at, who, what: words[0], tone: words[1] };
+  return { at, who, kind: 'container', what: words[0], tone: words[1] };
 }
 
 /** Events, newest first, the same thing in a row said once with how many times. */
@@ -364,41 +435,6 @@ function httpCode(text) {
 function ioPair(text) {
   const [a, b] = String(text || '').split('/');
   return [parseSize(a), parseSize(b)];
-}
-
-/** A small line of the last readings, scaled from 0 (or the lowest below it) to the highest. */
-function spark(values, { w = 120, h = 30, tone = 'info' } = {}) {
-  const v = (values || []).filter((x) => Number.isFinite(x));
-  if (v.length < 2) return `<svg class="dk-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline class="${tone} flat" points="0,${h - 2} ${w},${h - 2}"/></svg>`;
-  const top = Math.max(...v);
-  const low = Math.min(0, ...v);
-  const range = top - low || 1;
-  const pts = v.map((x, i) => `${((i / (v.length - 1)) * w).toFixed(1)},${(h - 2 - ((x - low) / range) * (h - 5)).toFixed(1)}`).join(' ');
-  return `<svg class="dk-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline class="${tone}" points="${pts}"/></svg>`;
-}
-
-/** A container's state in a few words: "healthy · 4 min", "up 2 h", "exited (0) · 2 h ago". */
-function shortState(c) {
-  const p = problemOf(c);
-  if (p) return p.label;
-  if (c.state === 'paused') return 'paused';
-  const short = (s) =>
-    s
-      .replace(/^About an? /i, '1 ')
-      .replace(/^Less than a second/i, '0 s')
-      .replace(/ seconds?/, ' s')
-      .replace(/ minutes?/, ' min')
-      .replace(/ hours?/, ' h')
-      .replace(/ days?/, ' d')
-      .replace(/ weeks?/, ' wk')
-      .replace(/ months?/, ' mo');
-  if (c.state === 'running') {
-    const up = /^Up (.+?)(?: \(|$)/i.exec(c.status);
-    const t = up ? short(up[1]) : '';
-    return c.health === 'healthy' ? `healthy${t ? ` · ${t}` : ''}` : `up${t ? ` ${t}` : ''}`;
-  }
-  const ago = /\)\s+(.+?) ago/.exec(c.status);
-  return `${c.exitCode !== null ? `exited (${c.exitCode})` : c.state}${ago ? ` · ${short(ago[1])} ago` : ''}`;
 }
 
 /**
@@ -488,12 +524,7 @@ function bytesB64(bytes) {
 }
 
 /** Text as base64 (UTF-8), to write files on the server without quoting. */
-function b64(s) {
-  const bytes = new TextEncoder().encode(String(s));
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
+const b64 = (s) => bytesB64(new TextEncoder().encode(String(s)));
 
 /** A .env file: [{ k, v }] (comments and blank lines left out, quotes taken off). */
 function parseEnvFile(text) {
@@ -509,84 +540,9 @@ function parseEnvFile(text) {
   return out;
 }
 
-const RESTARTS = [
-  ['no', 'No'],
-  ['on-failure', 'When it fails'],
-  ['unless-stopped', 'Unless I stop it'],
-  ['always', 'Always'],
-];
+// ── plugins/docker/src/docker.js ──────────────────────────────────────────────
 
-/**
- * Run a container: the form as `docker run` arguments, the environment for an
- * --env-file (so passwords are not on the command line), and the command as shown.
- */
-function runSpec(f) {
-  const image = String(f.image || '').trim();
-  if (!/^[a-z0-9][\w./:@-]*$/i.test(image)) throw new Error('Write an image, e.g. postgres:17 or ghcr.io/owner/app:1.2');
-  const args = ['-d'];
-  const shown = ['docker run -d'];
-  const name = String(f.name || '').trim();
-  if (name) {
-    checkName(name);
-    args.push(`--name ${sh(name)}`);
-    shown.push(`--name ${sh(name)}`);
-  }
-  for (const p of f.ports || []) {
-    const host = String(p.host || '').trim();
-    const cont = String(p.cont || '').trim();
-    if (!host && !cont) continue;
-    if (!/^\d{1,5}$/.test(host) || Number(host) < 1 || Number(host) > 65535) throw new Error(`“${host}” is not a port of the server (1 to 65535)`);
-    if (!/^\d{1,5}(\/(tcp|udp))?$/.test(cont) || Number(cont.split('/')[0]) < 1 || Number(cont.split('/')[0]) > 65535) throw new Error(`“${cont}” is not a port in the container (e.g. 80 or 53/udp)`);
-    const v = `-p ${p.ip === '0.0.0.0' ? '' : '127.0.0.1:'}${host}:${cont}`;
-    args.push(v);
-    shown.push(v);
-  }
-  const env = [];
-  for (const e of f.env || []) {
-    const k = String(e.k || '').trim();
-    const v = String(e.v ?? '');
-    if (!k && !v) continue;
-    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(k)) throw new Error(`“${k}” is not a name for an environment value`);
-    if (/[\r\n]/.test(v)) throw new Error(`The value of ${k} has a line break: Docker takes one line`);
-    env.push(`${k}=${v}`);
-    shown.push(`-e ${sh(`${k}=${SECRET.test(k) && v ? '••••••' : v}`)}`);
-  }
-  for (const d of f.dirs || []) {
-    const src = String(d.src || '').trim();
-    const dst = String(d.dst || '').trim();
-    if (!src && !dst) continue;
-    if (d.kind === 'bind') {
-      if (!src.startsWith('/') || /[:\r\n]/.test(src)) throw new Error(`“${src}” is not a full path of a folder on the server`);
-    } else checkName(src, 'volume');
-    if (!dst.startsWith('/') || /[:\r\n]/.test(dst)) throw new Error(`“${dst}” is not a full path in the container`);
-    const v = `-v ${sh(`${src}:${dst}${d.ro ? ':ro' : ''}`)}`;
-    args.push(v);
-    shown.push(v);
-  }
-  const restart = RESTARTS.some(([v]) => v === f.restart) ? f.restart : 'no';
-  if (restart !== 'no') {
-    args.push(`--restart ${restart}`);
-    shown.push(`--restart ${restart}`);
-  }
-  const network = String(f.network || '').trim();
-  if (network) {
-    checkName(network, 'network');
-    args.push(`--network ${sh(network)}`);
-    shown.push(`--network ${sh(network)}`);
-  }
-  args.push(sh(image));
-  shown.push(sh(image));
-  const command = String(f.command || '')
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
-  if (command) {
-    args.push(command);
-    shown.push(command);
-  }
-  return { image, args: args.join(' '), env: env.length ? env.join('\n') + '\n' : '', preview: shown.join(' \\\n  ') };
-}
-
-// ── Running docker on the server ──────────────────────────────────────────
+// Running docker on the server (with sudo when it needs it), and what was read lately, kept for a few seconds.
 
 /** Per server: whether docker runs with sudo -n. */
 const useSudo = new Map();
@@ -637,10 +593,6 @@ function parts(out, n) {
   }
   res.push(rest);
   return res;
-}
-
-async function containers(ctx) {
-  return jsonLines(await docker(ctx, "ps -a --no-trunc --format '{{json .}}'")).map(toContainer);
 }
 
 async function projects(ctx) {
@@ -804,7 +756,250 @@ async function storage(ctx) {
   return value;
 }
 
-// ── Drawing: shared ───────────────────────────────────────────────────────
+// ── plugins/docker/src/kit.js ─────────────────────────────────────────────────
+
+// Drawing pieces used everywhere: icons, dots, charts, cards for when Docker can't be used; production servers confirm changes.
+
+/** A small line of the last readings, scaled from 0 (or the lowest below it) to the highest. */
+function spark(values, { w = 120, h = 30, tone = 'info' } = {}) {
+  const v = (values || []).filter((x) => Number.isFinite(x));
+  if (v.length < 2) return `<svg class="dk-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline class="${tone} flat" points="0,${h - 2} ${w},${h - 2}"/></svg>`;
+  const top = Math.max(...v);
+  const low = Math.min(0, ...v);
+  const range = top - low || 1;
+  const pts = v.map((x, i) => `${((i / (v.length - 1)) * w).toFixed(1)},${(h - 2 - ((x - low) / range) * (h - 5)).toFixed(1)}`).join(' ');
+  return `<svg class="dk-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline class="${tone}" points="${pts}"/></svg>`;
+}
+
+/** Small drawings, as the mockups have them (stroke follows the text colour). */
+const SVG = {
+  whale:
+    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h18c0 4-3.5 7-8.5 7S2 17 2 13z"/><path d="M5 10h3v3H5zM8 10h3v3H8zM11 10h3v3h-3zM8 7h3v3H8zM11 7h3v3h-3zM11 4h3v3h-3z"/></svg>',
+  layers: (s = 15) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" style="color:var(--fp-info);flex:none"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>`,
+  refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
+  stop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+  pause: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+  play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"/></svg>',
+  shell: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m5 8 4 4-4 4M12 16h7"/></svg>',
+  lines: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  down: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+  right: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
+  warn: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="color:var(--fp-error)"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  disk: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
+  clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  pull: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="color:var(--fp-muted)"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>',
+};
+
+const toneDot = (tone) => `<span class="dk-dot ${esc(tone)}"></span>`;
+
+/** "running for 6 minutes", "exited (0) 3 minutes ago", … from ps's Status. */
+function stateWords(c) {
+  const s = c.status;
+  if (/^Up /i.test(s)) {
+    const t = s
+      .replace(/^Up /i, '')
+      .replace(/\s*\((healthy|unhealthy|Paused|health: starting)\)/gi, '')
+      .trim();
+    return c.state === 'paused' ? `paused, up ${t}` : `running for ${t.replace(/^About an? /i, 'about a ')}`;
+  }
+  return s.charAt(0).toLowerCase() + s.slice(1);
+}
+
+// ── Production: changes are confirmed first ───────────────────────────────
+
+const CHANGES = /^(start|stop|restart|pause|unpause|kill|remove|p-(up|update|restart|stop|down|pull)|svc-restart|prune|img-rm|vol-rm|net-rm|yaml-save|yaml-apply|run-go|settings-save|pull)\b/;
+
+function guardProduction(html) {
+  return html.replace(/<button data-action="([^"]+)"([^>]*)>([\s\S]*?)<\/button>/g, (whole, action, attrs, label) => {
+    if (!CHANGES.test(action) || /\bdisabled\b/.test(attrs)) return whole;
+    const said = 'This is a production server.';
+    const m = attrs.match(/data-confirm="([^"]*)"/);
+    if (m) return m[1].includes('production') ? whole : whole.replace(m[0], `data-confirm="${m[1]} ${said}"`);
+    const what = label.replace(/<[^>]*>/g, '').trim() || action.split(':')[0];
+    return `<button data-action="${action}"${attrs} data-confirm="${esc(`${what}: ${said} Go ahead?`)}" data-confirm-label="${esc(what)}">${label}</button>`;
+  });
+}
+
+// ── When Docker can't be used ─────────────────────────────────────────────
+
+const ICONS = {
+  download: 'M12 3v12m0 0-4-4m4 4 4-4M5 21h14',
+  lock: 'M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2zm10-10V7a4 4 0 0 0-8 0v4',
+  power: 'M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10',
+  lines: 'M4 7h16M4 12h16M4 17h10',
+  plus: 'M12 5v14M5 12h14',
+  alert: 'M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
+};
+
+function stateCard({ tone, path, title, text, cmd, main, second }) {
+  return `<section class="dk-state"><div class="ic ${tone}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></div>
+    <b>${esc(title)}</b><span>${esc(text)}</span>${cmd ? `<code>${esc(cmd)}</code>` : ''}
+    <div class="dk-acts">${main || ''}${second || ''}</div></section>`;
+}
+
+/** What is wrong, in words, and the one thing that fixes it. */
+function problemCard(problem, server, user) {
+  const again = btn('refresh', 'Read again');
+  if (problem.kind === 'missing')
+    return stateCard({ tone: 'info', path: ICONS.download, title: 'Docker is not installed here', text: `${server} has no docker command (or it is not on the PATH of your SSH user). Install it, then read again.`, cmd: 'curl -fsSL https://get.docker.com | sudo sh', main: btn('term:install', 'Install in the terminal', 'class="primary"'), second: again });
+  if (problem.kind === 'denied')
+    return stateCard({ tone: 'warn', path: ICONS.lock, title: 'Your user may not use Docker', text: `Docker refused ${user || 'your user'}. Add it to the docker group (then sign in again), or let FilePilot use sudo for docker: Plugins → Containers for Docker → Settings.`, cmd: `sudo usermod -aG docker ${user || '$USER'}`, main: btn('term:group', 'Run it in the terminal', 'class="primary"'), second: again });
+  if (problem.kind === 'stopped') return stateCard({ tone: 'bad', path: ICONS.power, title: 'Docker is not running', text: 'It is installed, but its service is stopped: no container can start until it runs.', cmd: 'sudo systemctl start docker', main: btn('term:start', 'Start it in the terminal', 'class="primary"'), second: again });
+  if (problem.kind === 'sudo') return stateCard({ tone: 'warn', path: ICONS.lock, title: 'sudo asks for a password', text: 'FilePilot can use sudo for docker only when it needs no password. Add your user to the docker group instead, or allow docker in sudoers without a password.', cmd: `sudo usermod -aG docker ${user || '$USER'}`, main: btn('term:group', 'Run it in the terminal', 'class="primary"'), second: again });
+  return stateCard({ tone: 'bad', path: ICONS.alert, title: 'Docker could not be read', text: problem.text, cmd: '', main: again, second: '' });
+}
+
+const noSsh = () =>
+  stateCard({ tone: 'off', path: ICONS.lines, title: 'This connection has no SSH', text: 'Docker is reached over SSH. Open the server with an SFTP connection to see its containers.', cmd: '', main: '', second: '' });
+
+const noContainers = (where) =>
+  stateCard({ tone: 'ok', path: ICONS.plus, title: 'No containers yet', text: 'Docker runs here, with nothing in it. Run one from an image, or start a Compose project from its folder.', cmd: '', main: btn(where === 'side' ? 'go:run' : 'tool:run', 'Run a container', 'class="primary"'), second: '' });
+
+// ── plugins/docker/src/run.js ─────────────────────────────────────────────────
+
+// Run a container: the form, and the docker run command it makes.
+
+const RESTARTS = [
+  ['no', 'No'],
+  ['on-failure', 'When it fails'],
+  ['unless-stopped', 'Unless I stop it'],
+  ['always', 'Always'],
+];
+
+/**
+ * Run a container: the form as `docker run` arguments, the environment for an
+ * --env-file (so passwords are not on the command line), and the command as shown.
+ */
+function runSpec(f) {
+  const image = String(f.image || '').trim();
+  if (!/^[a-z0-9][\w./:@-]*$/i.test(image)) throw new Error('Write an image, e.g. postgres:17 or ghcr.io/owner/app:1.2');
+  const args = ['-d'];
+  const shown = ['docker run -d'];
+  const name = String(f.name || '').trim();
+  if (name) {
+    checkName(name);
+    args.push(`--name ${sh(name)}`);
+    shown.push(`--name ${sh(name)}`);
+  }
+  for (const p of f.ports || []) {
+    const host = String(p.host || '').trim();
+    const cont = String(p.cont || '').trim();
+    if (!host && !cont) continue;
+    if (!/^\d{1,5}$/.test(host) || Number(host) < 1 || Number(host) > 65535) throw new Error(`“${host}” is not a port of the server (1 to 65535)`);
+    if (!/^\d{1,5}(\/(tcp|udp))?$/.test(cont) || Number(cont.split('/')[0]) < 1 || Number(cont.split('/')[0]) > 65535) throw new Error(`“${cont}” is not a port in the container (e.g. 80 or 53/udp)`);
+    const v = `-p ${p.ip === '0.0.0.0' ? '' : '127.0.0.1:'}${host}:${cont}`;
+    args.push(v);
+    shown.push(v);
+  }
+  const env = [];
+  for (const e of f.env || []) {
+    const k = String(e.k || '').trim();
+    const v = String(e.v ?? '');
+    if (!k && !v) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(k)) throw new Error(`“${k}” is not a name for an environment value`);
+    if (/[\r\n]/.test(v)) throw new Error(`The value of ${k} has a line break: Docker takes one line`);
+    env.push(`${k}=${v}`);
+    shown.push(`-e ${sh(`${k}=${SECRET.test(k) && v ? '••••••' : v}`)}`);
+  }
+  for (const d of f.dirs || []) {
+    const src = String(d.src || '').trim();
+    const dst = String(d.dst || '').trim();
+    if (!src && !dst) continue;
+    if (d.kind === 'bind') {
+      if (!src.startsWith('/') || /[:\r\n]/.test(src)) throw new Error(`“${src}” is not a full path of a folder on the server`);
+    } else checkName(src, 'volume');
+    if (!dst.startsWith('/') || /[:\r\n]/.test(dst)) throw new Error(`“${dst}” is not a full path in the container`);
+    const v = `-v ${sh(`${src}:${dst}${d.ro ? ':ro' : ''}`)}`;
+    args.push(v);
+    shown.push(v);
+  }
+  const restart = RESTARTS.some(([v]) => v === f.restart) ? f.restart : 'no';
+  if (restart !== 'no') {
+    args.push(`--restart ${restart}`);
+    shown.push(`--restart ${restart}`);
+  }
+  const network = String(f.network || '').trim();
+  if (network) {
+    checkName(network, 'network');
+    args.push(`--network ${sh(network)}`);
+    shown.push(`--network ${sh(network)}`);
+  }
+  args.push(sh(image));
+  shown.push(sh(image));
+  // The command's words, each quoted: it runs in the container (for && or a pipe there, write sh -c "…").
+  const words = shellWords(String(f.command || '').replace(/[\r\n]+/g, ' '));
+  if (words.length) {
+    const command = words.map(sh).join(' ');
+    args.push(command);
+    shown.push(command);
+  }
+  return { image, args: args.join(' '), env: env.length ? env.join('\n') + '\n' : '', preview: shown.join(' \\\n  ') };
+}
+
+// ── Run a container ───────────────────────────────────────────────────────
+
+const freshRun = () => ({ image: '', name: '', ports: [{ host: '', cont: '', ip: '127.0.0.1' }], env: [{ k: '', v: '' }], dirs: [{ kind: 'volume', src: '', dst: '', ro: false }], restart: 'unless-stopped', network: '', command: '', envPath: null, have: {} });
+
+/** The form's inputs into ws.run. */
+function readRun(f, v) {
+  if (typeof v.image === 'string') f.image = v.image.trim();
+  if (typeof v.cname === 'string') f.name = v.cname.trim();
+  f.ports = f.ports.map((p, k) => ({ host: String(v[`ph${k}`] ?? p.host), cont: String(v[`pc${k}`] ?? p.cont), ip: String(v[`pi${k}`] ?? p.ip) }));
+  f.env = f.env.map((e, k) => ({ k: String(v[`ek${k}`] ?? e.k), v: String(v[`ev${k}`] ?? e.v) }));
+  f.dirs = f.dirs.map((d, k) => ({ kind: String(v[`dk${k}`] ?? d.kind), src: String(v[`ds${k}`] ?? d.src), dst: String(v[`dd${k}`] ?? d.dst), ro: typeof v[`dr${k}`] === 'boolean' ? v[`dr${k}`] : d.ro }));
+  if (typeof v.restart === 'string') f.restart = v.restart;
+  if (typeof v.network === 'string') f.network = v.network;
+  if (typeof v.command === 'string') f.command = v.command;
+  if (typeof v.envPath === 'string') f.envPath = v.envPath;
+}
+
+async function drawRun(ctx, ws, o) {
+  void o;
+  const f = ws.run || (ws.run = freshRun());
+  const s = await storage(ctx).catch(() => null);
+  // Is the image here already? Asked once per image written.
+  let have = '';
+  if (f.image && /^[a-z0-9][\w./:@-]*$/i.test(f.image)) {
+    if (!(f.image in f.have)) f.have[f.image] = await docker(ctx, `image inspect --format '{{.Id}}' ${sh(f.image)} 2>/dev/null || true`).then((x) => /sha256:|^[0-9a-f]{12}/.test(String(x).trim())).catch(() => false);
+    have = f.have[f.image] ? 'Here already.' : 'Not here yet: it is pulled first.';
+  }
+  let preview = '';
+  let bad = '';
+  try {
+    preview = runSpec(f).preview;
+  } catch (err) {
+    bad = err.message;
+  }
+  const port = (p, k) => `<div class="dk-line"><input class="w90" name="ph${k}" value="${esc(p.host)}" placeholder="8080" aria-label="Port on the server" inputmode="numeric"><span>on the server, to</span><input class="w90" name="pc${k}" value="${esc(p.cont)}" placeholder="80" aria-label="Port in the container"><span>in the container</span><select name="pi${k}" aria-label="Who may reach it"><option value="127.0.0.1" ${p.ip !== '0.0.0.0' ? 'selected' : ''}>Only this server (127.0.0.1)</option><option value="0.0.0.0" ${p.ip === '0.0.0.0' ? 'selected' : ''}>Everyone who reaches the server</option></select>${btn(`run-rm:ports:${k}`, '×', 'class="dk-sq" aria-label="Remove this port"')}</div>`;
+  const env = (e, k) => `<div class="dk-line"><input class="w220 dk-mono" name="ek${k}" value="${esc(e.k)}" placeholder="NAME" aria-label="Name"><input class="grow" name="ev${k}" value="${esc(e.v)}" ${SECRET.test(e.k) ? 'type="password"' : ''} placeholder="value" aria-label="Value">${btn(`run-rm:env:${k}`, '×', 'class="dk-sq" aria-label="Remove this value"')}</div>`;
+  const vols = s ? s.volumes.map((v) => v.name).filter((n) => n.length < 40) : [];
+  const dir = (d, k) => `<div class="dk-line"><select name="dk${k}" aria-label="Kind"><option value="volume" ${d.kind !== 'bind' ? 'selected' : ''}>Volume</option><option value="bind" ${d.kind === 'bind' ? 'selected' : ''}>Server folder</option></select><input class="grow ${d.kind === 'bind' ? 'dk-mono' : ''}" name="ds${k}" value="${esc(d.src)}" placeholder="${d.kind === 'bind' ? '/srv/app/data' : vols[0] || 'app-data'}" aria-label="Volume or server folder" list="dk-vols"><span>at</span><input class="grow dk-mono" name="dd${k}" value="${esc(d.dst)}" placeholder="/var/lib/data" aria-label="Path in the container"><label class="fp-check"><input type="checkbox" name="dr${k}" ${d.ro ? 'checked' : ''}> Read only</label>${btn(`run-rm:dirs:${k}`, '×', 'class="dk-sq" aria-label="Remove this folder"')}</div>`;
+  const nets = s ? s.networks.map((n) => n.name).filter((n) => !['host', 'none'].includes(n)) : ['bridge'];
+  const envFile =
+    f.envPath !== null
+      ? `<div class="dk-line"><input class="grow dk-mono" name="envPath" value="${esc(f.envPath)}" placeholder="/srv/app/.env" aria-label="Path of the .env file on the server" data-submit="run-envfile" data-autofocus>${btn('run-envfile', 'Read it')}${btn('run-envfile-x', '×', 'class="dk-sq" aria-label="Cancel"')}</div>`
+      : '';
+  return `<div class="dk-run"><div class="dk-runmain">
+    <div><h1>Run a container</h1><span style="color:var(--fp-muted);font-size:12.5px">On ${esc(ctx.connection.name)}. For several containers that work together, a Compose project is easier to keep.</span></div>
+    <div class="dk-grid2"><label class="dk-field">Image<input name="image" value="${esc(f.image)}" placeholder="postgres:17" class="dk-mono" data-submit="run-check" list="dk-imgs">${have ? `<small>${esc(have)}</small>` : '<small>From Docker Hub or another registry (press Enter to check).</small>'}</label><label class="dk-field">Name<input name="cname" value="${esc(f.name)}" placeholder="Docker picks one"></label></div>
+    <datalist id="dk-imgs">${s ? s.images.filter((m) => m.repo !== '<none>').map((m) => `<option value="${esc(`${m.repo}:${m.tag}`)}">`).join('') : ''}</datalist><datalist id="dk-vols">${vols.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
+    <section class="dk-sec"><div class="dk-sh">Ports <small>· what the server answers on, sent into the container</small></div><div class="dk-pad">${f.ports.map(port).join('')}${btn('run-add:ports', '+ Add a port', 'class="dk-add"')}</div></section>
+    <section class="dk-sec"><div class="dk-sh"><span class="grow">Environment</span>${btn('run-envpath', 'Read a .env file on the server…', 'style="height:26px"')}</div><div class="dk-pad">${envFile}${f.env.map(env).join('')}${btn('run-add:env', '+ Add a value', 'class="dk-add"')}</div></section>
+    <section class="dk-sec"><div class="dk-sh">Folders <small>· kept when the container is made again</small></div><div class="dk-pad">${f.dirs.map(dir).join('')}${btn('run-add:dirs', '+ Add a folder', 'class="dk-add"')}</div></section>
+    <div class="dk-grid3"><label class="dk-field">Start again by itself<select name="restart">${RESTARTS.map(([v, l]) => `<option value="${v}" ${v === f.restart ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="dk-field">Network<select name="network"><option value="" ${!f.network ? 'selected' : ''}>bridge (default)</option>${nets.filter((n) => n !== 'bridge').map((n) => `<option value="${esc(n)}" ${n === f.network ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label><label class="dk-field">Command<input name="command" value="${esc(f.command)}" placeholder="The image’s own" class="dk-mono" title="Runs in the container. For &amp;&amp; or a pipe there: sh -c &quot;…&quot;"></label></div>
+  </div><aside class="dk-runside">
+    <section class="dk-sec"><div class="dk-sh"><span class="grow">What FilePilot runs</span>${btn('run-check', SVG.refresh, 'class="dk-ib" style="width:26px;height:26px" title="Show it with what you typed" aria-label="Show it again"')}</div>${bad ? `<div class="dk-pad"><span class="bad">${esc(bad)}</span></div>` : `<pre class="dk-cmd">${esc(preview)}</pre>`}</section>
+    ${btn('run-go', f.image && !f.have[f.image] ? 'Pull and run it' : 'Run it', 'class="primary dk-big"')}
+    <span style="font-size:12px;color:var(--fp-muted);line-height:1.5">Then its tab opens on its log. Environment values go to Docker in a file only your user can read, removed right after: never on the command line, never kept by FilePilot.</span>
+    ${btn('run-reset', 'Start over', 'class="dk-link" style="align-self:flex-start;color:var(--fp-muted);font-weight:500"')}
+  </aside></div>`;
+}
+
+// ── plugins/docker/src/style.js ───────────────────────────────────────────────
+
+// The look of the tab and the side panel.
 
 const STYLE = `<style>
 .dk { flex: 1; min-height: 0; min-width: 0; display: flex; background: var(--fp-bg); position: relative; }
@@ -1155,97 +1350,9 @@ button.dks-run { height: 34px; justify-content: center; }
 .dks-empty { padding: 8px 4px; color: var(--fp-muted); font-size: 12px; }
 </style>`;
 
-const btn = (action, label, extra = '') => `<button data-action="${esc(action)}" ${extra}>${label}</button>`;
-const icon = (name) => `<i data-icon="${name}"></i>`;
-const notice = (n) => (n ? `<div class="fp-notice ${n.kind === 'error' ? 'error' : n.kind === 'ok' ? 'ok' : n.kind === 'warn' ? 'warn' : ''}">${esc(n.text)}</div>` : '');
+// ── plugins/docker/src/workspace.js ───────────────────────────────────────────
 
-/** Small drawings, as the mockups have them (stroke follows the text colour). */
-const SVG = {
-  whale:
-    '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h18c0 4-3.5 7-8.5 7S2 17 2 13z"/><path d="M5 10h3v3H5zM8 10h3v3H8zM11 10h3v3h-3zM8 7h3v3H8zM11 7h3v3h-3zM11 4h3v3h-3z"/></svg>',
-  layers: (s = 15) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" style="color:var(--fp-info);flex:none"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>`,
-  refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>',
-  stop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
-  pause: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
-  play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"/></svg>',
-  shell: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m5 8 4 4-4 4M12 16h7"/></svg>',
-  lines: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
-  plus: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  down: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
-  right: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>',
-  warn: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="color:var(--fp-error)"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
-  disk: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>',
-  clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-  folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
-  pull: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="color:var(--fp-muted)"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg>',
-};
-
-const toneDot = (tone) => `<span class="dk-dot ${esc(tone)}"></span>`;
-
-/** "running for 6 minutes", "exited (0) 3 minutes ago", … from ps's Status. */
-function stateWords(c) {
-  const s = c.status;
-  if (/^Up /i.test(s)) {
-    const t = s
-      .replace(/^Up /i, '')
-      .replace(/\s*\((healthy|unhealthy|Paused|health: starting)\)/gi, '')
-      .trim();
-    return c.state === 'paused' ? `paused, up ${t}` : `running for ${t.replace(/^About an? /i, 'about a ')}`;
-  }
-  return s.charAt(0).toLowerCase() + s.slice(1);
-}
-
-// ── Production: changes are confirmed first ───────────────────────────────
-
-const CHANGES = /^(start|stop|restart|pause|unpause|kill|remove|p-(up|update|restart|stop|down|pull)|svc-restart|prune|img-rm|vol-rm|net-rm|yaml-save|yaml-apply|run-go|settings-save|pull)\b/;
-
-function guardProduction(html) {
-  return html.replace(/<button data-action="([^"]+)"([^>]*)>([\s\S]*?)<\/button>/g, (whole, action, attrs, label) => {
-    if (!CHANGES.test(action) || /\bdisabled\b/.test(attrs)) return whole;
-    const said = 'This is a production server.';
-    const m = attrs.match(/data-confirm="([^"]*)"/);
-    if (m) return m[1].includes('production') ? whole : whole.replace(m[0], `data-confirm="${m[1]} ${said}"`);
-    const what = label.replace(/<[^>]*>/g, '').trim() || action.split(':')[0];
-    return `<button data-action="${action}"${attrs} data-confirm="${esc(`${what}: ${said} Go ahead?`)}" data-confirm-label="${esc(what)}">${label}</button>`;
-  });
-}
-
-// ── When Docker can't be used ─────────────────────────────────────────────
-
-const ICONS = {
-  download: 'M12 3v12m0 0-4-4m4 4 4-4M5 21h14',
-  lock: 'M12 15v2m-6 4h12a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2zm10-10V7a4 4 0 0 0-8 0v4',
-  power: 'M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10',
-  lines: 'M4 7h16M4 12h16M4 17h10',
-  plus: 'M12 5v14M5 12h14',
-  alert: 'M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
-};
-
-function stateCard({ tone, path, title, text, cmd, main, second }) {
-  return `<section class="dk-state"><div class="ic ${tone}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg></div>
-    <b>${esc(title)}</b><span>${esc(text)}</span>${cmd ? `<code>${esc(cmd)}</code>` : ''}
-    <div class="dk-acts">${main || ''}${second || ''}</div></section>`;
-}
-
-/** What is wrong, in words, and the one thing that fixes it. */
-function problemCard(problem, server, user) {
-  const again = btn('refresh', 'Read again');
-  if (problem.kind === 'missing')
-    return stateCard({ tone: 'info', path: ICONS.download, title: 'Docker is not installed here', text: `${server} has no docker command (or it is not on the PATH of your SSH user). Install it, then read again.`, cmd: 'curl -fsSL https://get.docker.com | sudo sh', main: btn('term:install', 'Install in the terminal', 'class="primary"'), second: again });
-  if (problem.kind === 'denied')
-    return stateCard({ tone: 'warn', path: ICONS.lock, title: 'Your user may not use Docker', text: `Docker refused ${user || 'your user'}. Add it to the docker group (then sign in again), or let FilePilot use sudo for docker: Plugins → Containers for Docker → Settings.`, cmd: `sudo usermod -aG docker ${user || '$USER'}`, main: btn('term:group', 'Run it in the terminal', 'class="primary"'), second: again });
-  if (problem.kind === 'stopped') return stateCard({ tone: 'bad', path: ICONS.power, title: 'Docker is not running', text: 'It is installed, but its service is stopped: no container can start until it runs.', cmd: 'sudo systemctl start docker', main: btn('term:start', 'Start it in the terminal', 'class="primary"'), second: again });
-  if (problem.kind === 'sudo') return stateCard({ tone: 'warn', path: ICONS.lock, title: 'sudo asks for a password', text: 'FilePilot can use sudo for docker only when it needs no password. Add your user to the docker group instead, or allow docker in sudoers without a password.', cmd: `sudo usermod -aG docker ${user || '$USER'}`, main: btn('term:group', 'Run it in the terminal', 'class="primary"'), second: again });
-  return stateCard({ tone: 'bad', path: ICONS.alert, title: 'Docker could not be read', text: problem.text, cmd: '', main: again, second: '' });
-}
-
-const noSsh = () =>
-  stateCard({ tone: 'off', path: ICONS.lines, title: 'This connection has no SSH', text: 'Docker is reached over SSH. Open the server with an SFTP connection to see its containers.', cmd: '', main: '', second: '' });
-
-const noContainers = (where) =>
-  stateCard({ tone: 'ok', path: ICONS.plus, title: 'No containers yet', text: 'Docker runs here, with nothing in it. Run one from an image, or start a Compose project from its folder.', cmd: '', main: btn(where === 'side' ? 'go:run' : 'tool:run', 'Run a container', 'class="primary"'), second: '' });
-
-// ── The workspace of a server's tab ───────────────────────────────────────
+// The workspace of a server's tab: its tabs, kept between restarts, and following what changes.
 
 /** Per server: its open tabs (containers, projects, tools), the one in front, what to say. */
 const spaces = new Map();
@@ -1324,91 +1431,9 @@ function keepFollowing() {
   }, wait);
 }
 
-// ── The tab ───────────────────────────────────────────────────────────────
+// ── plugins/docker/src/overview.js ────────────────────────────────────────────
 
-async function renderTab(ctx) {
-  if (!ctx || !ctx.connection) return `${STYLE}<div class="fp-fill"><div class="dk-scroll">${noSsh()}</div></div>`;
-  const ws = wsOf(ctx);
-  // Drawn again for another tab's Following, or while a button works: as it was.
-  if (ws.lastDraw && (ws.busy || (Date.now() - tickAt < 1500 && !following(ws)))) return ws.lastDraw;
-  if (!ws.restored) await restoreWs(ws);
-  const go = pending.get(ws.key);
-  if (go) {
-    pending.delete(ws.key);
-    applyGo(ws, go);
-  }
-  const tick = Date.now() - tickAt < 1500;
-  const o = await snapshot(ctx, tick ? 10000 : KEEP_MS);
-  const server = ctx.connection.name;
-  const prod = !!ctx.connection.production;
-  if (o.problem) {
-    const about = o.about || {};
-    const drawn = `${STYLE}<div class="fp-fill"><div class="dk-scroll"><div class="dk-hero"><div><div class="dk-eyebrow">Docker on</div><h1>${esc(server)}</h1></div></div><div class="dk-states">${problemCard(o.problem, server, about.user)}</div></div></div>`;
-    ws.lastDraw = drawn;
-    return drawn;
-  }
-  const t = tabOf(ws, ws.active);
-  if (!t) ws.active = 'overview';
-  let main = '';
-  let code;
-  try {
-    if (!t) main = await drawOverview(ctx, ws, o);
-    else if (t.kind === 'container') main = await drawContainer(ctx, ws, t, o);
-    else if (t.kind === 'project') ({ main, code } = await drawProject(ctx, ws, t, o));
-    else if (t.kind === 'storage') main = await drawStorage(ctx, ws, t, o);
-    else if (t.kind === 'run') main = await drawRun(ctx, ws, o);
-    else if (t.kind === 'activity') main = await drawActivity(ctx, ws, t);
-  } catch (err) {
-    main = `<div class="dk-scroll"><div class="dk-states">${problemCard(explain(err), server, (o.about || {}).user)}</div></div>`;
-  }
-  const tabs = drawTabs(ws, o);
-  let html = `${STYLE}<div class="fp-fill"><div class="dk"><div class="dk-main">${tabs}${ws.note ? `<div class="dk-note">${notice(ws.note)}</div>` : ''}<div class="dk-body">${main}</div></div></div></div>`;
-  if (prod) html = guardProduction(html);
-  const drawn = code ? { html, code } : html;
-  ws.lastDraw = drawn;
-  await saveWs(ws);
-  keepFollowing();
-  // The Docker panel marks what is open in front.
-  if (ws.sideActive !== ws.active) {
-    ws.sideActive = ws.active;
-    FilePilotAPI.refreshPanel('containers');
-  }
-  return drawn;
-}
-
-/** Where the side panel sent the tab: a container, a project, a tool. */
-function applyGo(ws, go) {
-  if (go.startsWith('run:')) {
-    ws.run = freshRun();
-    ws.run.image = go.slice(4);
-    openTab(ws, 'run');
-  } else if (go === 'cleanup' || go === 'images' || go === 'volumes') {
-    const t = openTab(ws, 'storage');
-    t.seg = go === 'volumes' ? 'volumes' : 'images';
-  } else if (go === 'activity') openTab(ws, 'activity');
-  else if (go === 'overview') ws.active = 'overview';
-  else openTab(ws, go);
-}
-
-function drawTabs(ws, o) {
-  const one = (id, label, mark, closable = true) =>
-    `<div class="dk-tab${ws.active === id ? ' on' : ''}${closable ? '' : ' solo'}"><button role="tab" aria-selected="${ws.active === id}" data-action="tab:${esc(id)}" title="${esc(label)}">${mark}<span>${esc(label)}</span></button>${closable ? btn(`close:${id}`, '×', `class="dk-x" aria-label="Close ${esc(label)}"`) : ''}</div>`;
-  const marks = ws.tabs.map((t) => {
-    if (t.kind === 'container') {
-      const c = o.list.find((x) => x.name === t.name);
-      return one(t.id, t.name, toneDot(c ? toneOf(c) : 'off'));
-    }
-    if (t.kind === 'project') return one(t.id, t.name, SVG.layers(13));
-    if (t.kind === 'storage') return one(t.id, { images: 'Images', volumes: 'Volumes', networks: 'Networks' }[t.seg] || 'Images', SVG.disk);
-    if (t.kind === 'run') return one(t.id, 'Run a container', SVG.plus);
-    return one(t.id, 'Activity', SVG.clock);
-  });
-  // The tools, for when the Docker panel beside the files is closed.
-  const tools = `<div class="dk-tabtools">${btn('tool:images', `${SVG.disk}<span>Images and disk</span>`, 'class="dk-tt" title="Images, volumes, networks, disk use and clean-up"')}${btn('tool:activity', `${SVG.clock}<span>Activity</span>`, 'class="dk-tt" title="What happened"')}${btn('tool:run', `${SVG.plus}<span>Run</span>`, 'class="dk-tt" title="Run a container"')}</div>`;
-  return `<div class="dk-tabs" role="tablist" aria-label="Open containers and tools">${one('overview', 'Overview', '', false)}${marks.join('')}${tools}</div>`;
-}
-
-// ── Overview ──────────────────────────────────────────────────────────────
+// The overview: containers, CPU, memory and disk over time, what needs a look, every container, what happened.
 
 /** Why a container needs a look, what it last said, and the one button that fixes it. */
 function whyOf(c, ex) {
@@ -1531,7 +1556,9 @@ async function drawOverview(ctx, ws, o) {
   </div>`;
 }
 
-// ── A container ───────────────────────────────────────────────────────────
+// ── plugins/docker/src/container.js ───────────────────────────────────────────
+
+// A container: its live strip, log, details, environment, processes and health checks.
 
 function containerActions(c, prod) {
   void prod;
@@ -1747,7 +1774,9 @@ function drawTop(c, raw) {
       .join('')}</tbody></table></div></section></div>`;
 }
 
-// ── A Compose project ─────────────────────────────────────────────────────
+// ── plugins/docker/src/compose.js ─────────────────────────────────────────────
+
+// A Compose project: its services, their log, its compose.yaml (checked, with what applying would change).
 
 const SVC_COLORS = ['var(--fp-info)', 'var(--fp-ok)', 'var(--fp-warn)', '#a855f7', '#ec4899', '#14b8a6'];
 
@@ -1781,7 +1810,7 @@ async function drawProject(ctx, ws, t, o) {
       const tm = rest.match(/^(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d))\s(.*)$/);
       const text = tm ? tm[2] : rest;
       // A line with its own date and time (MariaDB, nginx's error log…) is not given Docker's too.
-      const own = /^\[?\d{4}[-/]\d\d[-/]\d\d[ T]\d\d:\d\d/.test(text);
+      const own = OWN_TIME.test(text);
       return `<div class="dk-ln${levelOf(text) ? ' ' + levelOf(text) : ''}" data-filter-item="plog"><span class="svc" style="color:${colors[label] || 'var(--fp-text-2)'}">${esc(label)}</span>${tm && !own ? `<time>${esc(clock(tm[1]))}</time>` : ''}<span>${esc(text)}</span></div>`;
     })
     .join('');
@@ -1817,11 +1846,18 @@ async function checkYaml(ctx, p, file, text, members = []) {
   const tmp = `${dir}/.filepilot-check-${Date.now().toString(36)}.yaml`;
   const files = p.files.map((f) => (f === file ? tmp : f));
   const base = `compose ${files.map((f) => `-f ${sh(f)}`).join(' ')} --project-directory ${sh(dir)} -p ${sh(p.name)}`;
-  const out = String(
-    await docker(ctx, (d) => `umask 077; printf %s ${sh(b64(text))} | base64 -d > ${sh(tmp)} || exit 1; ${d} ${base} config --quiet 2>&1; r=$?; if [ $r -eq 0 ]; then echo __FP_1__; ${d} ${base} config --services 2>/dev/null; echo __FP_2__; ${d} ${base} config --volumes 2>/dev/null; echo __FP_3__; ${d} ${base} up -d --dry-run --no-build 2>&1 | tail -n 80; fi; rm -f ${sh(tmp)}; exit $r`).catch((e) => {
-      throw new Error(String(e.message || e).replace(/^Command failed:\s*/, '').replace(new RegExp(tmp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), file));
-    }),
-  );
+  // Written by a call of its own that ends at once: its text (passwords, often) is on no command line while Docker checks it.
+  await ctx.ssh(`umask 077; printf %s ${sh(b64(text))} | base64 -d > ${sh(tmp)}`);
+  let out;
+  try {
+    out = String(
+      await docker(ctx, (d) => `${d} ${base} config --quiet 2>&1; r=$?; if [ $r -eq 0 ]; then echo __FP_1__; ${d} ${base} config --services 2>/dev/null; echo __FP_2__; ${d} ${base} config --volumes 2>/dev/null; echo __FP_3__; ${d} ${base} up -d --dry-run --no-build 2>&1 | tail -n 80; fi; exit $r`).catch((e) => {
+        throw new Error(String(e.message || e).replace(/^Command failed:\s*/, '').replace(new RegExp(tmp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), file));
+      }),
+    );
+  } finally {
+    await ctx.ssh(`rm -f ${sh(tmp)}`).catch(() => {});
+  }
   const [, svcs, vols, dry] = parts(out, 3);
   const count = (s) => s.split(/\r?\n/).filter((x) => x.trim()).length;
   return { services: count(svcs), volumes: count(vols), plan: dryRunPlan(dry, members) };
@@ -1838,7 +1874,9 @@ async function saveYaml(ctx, t, text) {
   t.yaml = text;
 }
 
-// ── Images, volumes and networks; the disk and clean-up ───────────────────
+// ── plugins/docker/src/storage.js ─────────────────────────────────────────────
+
+// Images, volumes and networks; the disk and clean-up.
 
 async function drawStorage(ctx, ws, t, o) {
   const s = await storage(ctx);
@@ -1915,66 +1953,9 @@ async function drawStorage(ctx, ws, t, o) {
   return `${bar}<div class="dk-store">${table}${aside}</div>`;
 }
 
-// ── Run a container ───────────────────────────────────────────────────────
+// ── plugins/docker/src/activity.js ────────────────────────────────────────────
 
-const freshRun = () => ({ image: '', name: '', ports: [{ host: '', cont: '', ip: '127.0.0.1' }], env: [{ k: '', v: '' }], dirs: [{ kind: 'volume', src: '', dst: '', ro: false }], restart: 'unless-stopped', network: '', command: '', envPath: null, have: {} });
-
-/** The form's inputs into ws.run. */
-function readRun(f, v) {
-  if (typeof v.image === 'string') f.image = v.image.trim();
-  if (typeof v.cname === 'string') f.name = v.cname.trim();
-  f.ports = f.ports.map((p, k) => ({ host: String(v[`ph${k}`] ?? p.host), cont: String(v[`pc${k}`] ?? p.cont), ip: String(v[`pi${k}`] ?? p.ip) }));
-  f.env = f.env.map((e, k) => ({ k: String(v[`ek${k}`] ?? e.k), v: String(v[`ev${k}`] ?? e.v) }));
-  f.dirs = f.dirs.map((d, k) => ({ kind: String(v[`dk${k}`] ?? d.kind), src: String(v[`ds${k}`] ?? d.src), dst: String(v[`dd${k}`] ?? d.dst), ro: typeof v[`dr${k}`] === 'boolean' ? v[`dr${k}`] : d.ro }));
-  if (typeof v.restart === 'string') f.restart = v.restart;
-  if (typeof v.network === 'string') f.network = v.network;
-  if (typeof v.command === 'string') f.command = v.command;
-  if (typeof v.envPath === 'string') f.envPath = v.envPath;
-}
-
-async function drawRun(ctx, ws, o) {
-  void o;
-  const f = ws.run || (ws.run = freshRun());
-  const s = await storage(ctx).catch(() => null);
-  // Is the image here already? Asked once per image written.
-  let have = '';
-  if (f.image && /^[a-z0-9][\w./:@-]*$/i.test(f.image)) {
-    if (!(f.image in f.have)) f.have[f.image] = await docker(ctx, `image inspect --format '{{.Id}}' ${sh(f.image)} 2>/dev/null || true`).then((x) => /sha256:|^[0-9a-f]{12}/.test(String(x).trim())).catch(() => false);
-    have = f.have[f.image] ? 'Here already.' : 'Not here yet: it is pulled first.';
-  }
-  let preview = '';
-  let bad = '';
-  try {
-    preview = runSpec(f).preview;
-  } catch (err) {
-    bad = err.message;
-  }
-  const port = (p, k) => `<div class="dk-line"><input class="w90" name="ph${k}" value="${esc(p.host)}" placeholder="8080" aria-label="Port on the server" inputmode="numeric"><span>on the server, to</span><input class="w90" name="pc${k}" value="${esc(p.cont)}" placeholder="80" aria-label="Port in the container"><span>in the container</span><select name="pi${k}" aria-label="Who may reach it"><option value="127.0.0.1" ${p.ip !== '0.0.0.0' ? 'selected' : ''}>Only this server (127.0.0.1)</option><option value="0.0.0.0" ${p.ip === '0.0.0.0' ? 'selected' : ''}>Everyone who reaches the server</option></select>${btn(`run-rm:ports:${k}`, '×', 'class="dk-sq" aria-label="Remove this port"')}</div>`;
-  const env = (e, k) => `<div class="dk-line"><input class="w220 dk-mono" name="ek${k}" value="${esc(e.k)}" placeholder="NAME" aria-label="Name"><input class="grow" name="ev${k}" value="${esc(e.v)}" ${SECRET.test(e.k) ? 'type="password"' : ''} placeholder="value" aria-label="Value">${btn(`run-rm:env:${k}`, '×', 'class="dk-sq" aria-label="Remove this value"')}</div>`;
-  const vols = s ? s.volumes.map((v) => v.name).filter((n) => n.length < 40) : [];
-  const dir = (d, k) => `<div class="dk-line"><select name="dk${k}" aria-label="Kind"><option value="volume" ${d.kind !== 'bind' ? 'selected' : ''}>Volume</option><option value="bind" ${d.kind === 'bind' ? 'selected' : ''}>Server folder</option></select><input class="grow ${d.kind === 'bind' ? 'dk-mono' : ''}" name="ds${k}" value="${esc(d.src)}" placeholder="${d.kind === 'bind' ? '/srv/app/data' : vols[0] || 'app-data'}" aria-label="Volume or server folder" list="dk-vols"><span>at</span><input class="grow dk-mono" name="dd${k}" value="${esc(d.dst)}" placeholder="/var/lib/data" aria-label="Path in the container"><label class="fp-check"><input type="checkbox" name="dr${k}" ${d.ro ? 'checked' : ''}> Read only</label>${btn(`run-rm:dirs:${k}`, '×', 'class="dk-sq" aria-label="Remove this folder"')}</div>`;
-  const nets = s ? s.networks.map((n) => n.name).filter((n) => !['host', 'none'].includes(n)) : ['bridge'];
-  const envFile =
-    f.envPath !== null
-      ? `<div class="dk-line"><input class="grow dk-mono" name="envPath" value="${esc(f.envPath)}" placeholder="/srv/app/.env" aria-label="Path of the .env file on the server" data-submit="run-envfile" data-autofocus>${btn('run-envfile', 'Read it')}${btn('run-envfile-x', '×', 'class="dk-sq" aria-label="Cancel"')}</div>`
-      : '';
-  return `<div class="dk-run"><div class="dk-runmain">
-    <div><h1>Run a container</h1><span style="color:var(--fp-muted);font-size:12.5px">On ${esc(ctx.connection.name)}. For several containers that work together, a Compose project is easier to keep.</span></div>
-    <div class="dk-grid2"><label class="dk-field">Image<input name="image" value="${esc(f.image)}" placeholder="postgres:17" class="dk-mono" data-submit="run-check" list="dk-imgs">${have ? `<small>${esc(have)}</small>` : '<small>From Docker Hub or another registry (press Enter to check).</small>'}</label><label class="dk-field">Name<input name="cname" value="${esc(f.name)}" placeholder="Docker picks one"></label></div>
-    <datalist id="dk-imgs">${s ? s.images.filter((m) => m.repo !== '<none>').map((m) => `<option value="${esc(`${m.repo}:${m.tag}`)}">`).join('') : ''}</datalist><datalist id="dk-vols">${vols.map((v) => `<option value="${esc(v)}">`).join('')}</datalist>
-    <section class="dk-sec"><div class="dk-sh">Ports <small>· what the server answers on, sent into the container</small></div><div class="dk-pad">${f.ports.map(port).join('')}${btn('run-add:ports', '+ Add a port', 'class="dk-add"')}</div></section>
-    <section class="dk-sec"><div class="dk-sh"><span class="grow">Environment</span>${btn('run-envpath', 'Read a .env file on the server…', 'style="height:26px"')}</div><div class="dk-pad">${envFile}${f.env.map(env).join('')}${btn('run-add:env', '+ Add a value', 'class="dk-add"')}</div></section>
-    <section class="dk-sec"><div class="dk-sh">Folders <small>· kept when the container is made again</small></div><div class="dk-pad">${f.dirs.map(dir).join('')}${btn('run-add:dirs', '+ Add a folder', 'class="dk-add"')}</div></section>
-    <div class="dk-grid3"><label class="dk-field">Start again by itself<select name="restart">${RESTARTS.map(([v, l]) => `<option value="${v}" ${v === f.restart ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="dk-field">Network<select name="network"><option value="" ${!f.network ? 'selected' : ''}>bridge (default)</option>${nets.filter((n) => n !== 'bridge').map((n) => `<option value="${esc(n)}" ${n === f.network ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label><label class="dk-field">Command<input name="command" value="${esc(f.command)}" placeholder="The image’s own" class="dk-mono"></label></div>
-  </div><aside class="dk-runside">
-    <section class="dk-sec"><div class="dk-sh"><span class="grow">What FilePilot runs</span>${btn('run-check', SVG.refresh, 'class="dk-ib" style="width:26px;height:26px" title="Show it with what you typed" aria-label="Show it again"')}</div>${bad ? `<div class="dk-pad"><span class="bad">${esc(bad)}</span></div>` : `<pre class="dk-cmd">${esc(preview)}</pre>`}</section>
-    ${btn('run-go', f.image && !f.have[f.image] ? 'Pull and run it' : 'Run it', 'class="primary dk-big"')}
-    <span style="font-size:12px;color:var(--fp-muted);line-height:1.5">Then its tab opens on its log. Environment values go to Docker in a file only your user can read, removed right after: never on the command line, never kept by FilePilot.</span>
-    ${btn('run-reset', 'Start over', 'class="dk-link" style="align-self:flex-start;color:var(--fp-muted);font-weight:500"')}
-  </aside></div>`;
-}
-
-// ── Activity ──────────────────────────────────────────────────────────────
+// What happened on the server: a container's name opens its tab (an image's is only said).
 
 async function drawActivity(ctx, ws, t) {
   const since = { '1h': '1h', '6h': '6h', '24h': '24h', '7d': '168h' }[t.since] || '1h';
@@ -1990,10 +1971,277 @@ async function drawActivity(ctx, ws, t) {
     .join('')}</select>`;
   return `<div class="dk-scroll"><div class="dk-hero"><div><div class="dk-eyebrow">Activity</div><h1>What happened on ${esc(ctx.connection.name)}</h1><span>Containers started, stopped, made, removed; images pulled and removed; health checks that changed. ${plural(list.length, 'event')}.</span></div>${sel}${btn('refresh', `${SVG.refresh} Read again`)}</div>
     <input type="search" placeholder="Find, e.g. a container’s name" data-filter="ev" aria-label="Find in what happened">
-    <section class="dk-sec">${list.map((e) => `<div class="dk-ev" data-filter-item="ev"><time class="long">${esc(clock(e.at, false))}</time>${toneDot(e.tone)}<span>${btn(`open:${e.who}`, esc(e.who), 'class="dk-link" style="color:var(--fp-text)"')} ${esc(e.what)}</span></div>`).join('') || '<div class="dk-empty">Nothing happened then.</div>'}<div class="dk-empty" data-filter-empty="ev">Nothing like that.</div></section></div>`;
+    <section class="dk-sec">${list.map((e) => `<div class="dk-ev" data-filter-item="ev"><time class="long">${esc(clock(e.at, false))}</time>${toneDot(e.tone)}<span>${e.kind === 'image' ? `<b>${esc(e.who)}</b>` : btn(`open:${e.who}`, esc(e.who), 'class="dk-link" style="color:var(--fp-text)"')} ${esc(e.what)}</span></div>`).join('') || '<div class="dk-empty">Nothing happened then.</div>'}<div class="dk-empty" data-filter-empty="ev">Nothing like that.</div></section></div>`;
 }
 
-// ── Buttons ───────────────────────────────────────────────────────────────
+// ── plugins/docker/src/tab.js ─────────────────────────────────────────────────
+
+// The tab: its bar of tabs, and drawing the one that is open.
+
+async function renderTab(ctx) {
+  if (!ctx || !ctx.connection) return `${STYLE}<div class="fp-fill"><div class="dk-scroll">${noSsh()}</div></div>`;
+  const ws = wsOf(ctx);
+  // Drawn again for another tab's Following, or while a button works: as it was.
+  if (ws.lastDraw && (ws.busy || (Date.now() - tickAt < 1500 && !following(ws)))) return ws.lastDraw;
+  if (!ws.restored) await restoreWs(ws);
+  const go = pending.get(ws.key);
+  if (go) {
+    pending.delete(ws.key);
+    applyGo(ws, go);
+  }
+  const tick = Date.now() - tickAt < 1500;
+  const o = await snapshot(ctx, tick ? 10000 : KEEP_MS);
+  const server = ctx.connection.name;
+  const prod = !!ctx.connection.production;
+  if (o.problem) {
+    const about = o.about || {};
+    const drawn = `${STYLE}<div class="fp-fill"><div class="dk-scroll"><div class="dk-hero"><div><div class="dk-eyebrow">Docker on</div><h1>${esc(server)}</h1></div></div><div class="dk-states">${problemCard(o.problem, server, about.user)}</div></div></div>`;
+    ws.lastDraw = drawn;
+    return drawn;
+  }
+  const t = tabOf(ws, ws.active);
+  if (!t) ws.active = 'overview';
+  let main = '';
+  let code;
+  try {
+    if (!t) main = await drawOverview(ctx, ws, o);
+    else if (t.kind === 'container') main = await drawContainer(ctx, ws, t, o);
+    else if (t.kind === 'project') ({ main, code } = await drawProject(ctx, ws, t, o));
+    else if (t.kind === 'storage') main = await drawStorage(ctx, ws, t, o);
+    else if (t.kind === 'run') main = await drawRun(ctx, ws, o);
+    else if (t.kind === 'activity') main = await drawActivity(ctx, ws, t);
+  } catch (err) {
+    main = `<div class="dk-scroll"><div class="dk-states">${problemCard(explain(err), server, (o.about || {}).user)}</div></div>`;
+  }
+  const tabs = drawTabs(ws, o);
+  let html = `${STYLE}<div class="fp-fill"><div class="dk"><div class="dk-main">${tabs}${ws.note ? `<div class="dk-note">${notice(ws.note)}</div>` : ''}<div class="dk-body">${main}</div></div></div></div>`;
+  if (prod) html = guardProduction(html);
+  const drawn = code ? { html, code } : html;
+  ws.lastDraw = drawn;
+  await saveWs(ws);
+  keepFollowing();
+  // The Docker panel marks what is open in front.
+  if (ws.sideActive !== ws.active) {
+    ws.sideActive = ws.active;
+    FilePilotAPI.refreshPanel('containers');
+  }
+  return drawn;
+}
+
+/** Where the side panel sent the tab: a container, a project, a tool. */
+function applyGo(ws, go) {
+  if (go.startsWith('run:')) {
+    ws.run = freshRun();
+    ws.run.image = go.slice(4);
+    openTab(ws, 'run');
+  } else if (go === 'cleanup' || go === 'images' || go === 'volumes') {
+    const t = openTab(ws, 'storage');
+    t.seg = go === 'volumes' ? 'volumes' : 'images';
+  } else if (go === 'activity') openTab(ws, 'activity');
+  else if (go === 'overview') ws.active = 'overview';
+  else openTab(ws, go);
+}
+
+function drawTabs(ws, o) {
+  const one = (id, label, mark, closable = true) =>
+    `<div class="dk-tab${ws.active === id ? ' on' : ''}${closable ? '' : ' solo'}"><button role="tab" aria-selected="${ws.active === id}" data-action="tab:${esc(id)}" title="${esc(label)}">${mark}<span>${esc(label)}</span></button>${closable ? btn(`close:${id}`, '×', `class="dk-x" aria-label="Close ${esc(label)}"`) : ''}</div>`;
+  const marks = ws.tabs.map((t) => {
+    if (t.kind === 'container') {
+      const c = o.list.find((x) => x.name === t.name);
+      return one(t.id, t.name, toneDot(c ? toneOf(c) : 'off'));
+    }
+    if (t.kind === 'project') return one(t.id, t.name, SVG.layers(13));
+    if (t.kind === 'storage') return one(t.id, { images: 'Images', volumes: 'Volumes', networks: 'Networks' }[t.seg] || 'Images', SVG.disk);
+    if (t.kind === 'run') return one(t.id, 'Run a container', SVG.plus);
+    return one(t.id, 'Activity', SVG.clock);
+  });
+  // The tools, for when the Docker panel beside the files is closed.
+  const tools = `<div class="dk-tabtools">${btn('tool:images', `${SVG.disk}<span>Images and disk</span>`, 'class="dk-tt" title="Images, volumes, networks, disk use and clean-up"')}${btn('tool:activity', `${SVG.clock}<span>Activity</span>`, 'class="dk-tt" title="What happened"')}${btn('tool:run', `${SVG.plus}<span>Run</span>`, 'class="dk-tt" title="Run a container"')}</div>`;
+  return `<div class="dk-tabs" role="tablist" aria-label="Open containers and tools">${one('overview', 'Overview', '', false)}${marks.join('')}${tools}</div>`;
+}
+
+/** Buttons of the tab that only change what it shows: no need to read the server again. */
+const LOOKS = /^(tab:|close:|open:|open-details:|open-project:|tool:|view:|seg:|follow$|level:|tail$|show-env:|hide-env:|collapse:|since$|run-(add|rm|envpath|envfile-x|reset|check|image|like)|yfile$|noop$|files:|folder:|vol-open:)/;
+
+FilePilotAPI.registerPanel('docker', {
+  title: 'Docker',
+  icon: 'Container',
+  render: renderTab,
+  async onAction(action, values, ctx) {
+    if (!ctx || !ctx.connection) return true;
+    const ws = wsOf(ctx);
+    ws.note = null;
+    ws.busy = true;
+    try {
+      return await tabAction(action, values, ctx, ws);
+    } catch (err) {
+      ws.note = { kind: 'error', text: explain(err).text };
+      return true;
+    } finally {
+      ws.busy = false;
+      ws.lastDraw = null;
+    }
+  },
+});
+
+// ── plugins/docker/src/connection.js ──────────────────────────────────────────
+
+// A container's files, in FilePilot's file pane: the docker-container connection.
+
+/**
+ * Open the files of a container ("name" or "name:/folder") in a file tab of FilePilot (0.9.1 and later):
+ * a connection of this plugin's own, through the server, that lists and changes them with docker exec.
+ * What it says when it can't, or null.
+ */
+async function openFiles(ctx, arg) {
+  const at = arg.indexOf(':');
+  const name = checkName(at < 0 ? arg : arg.slice(0, at));
+  const path = at < 0 ? '' : arg.slice(at + 1);
+  if (typeof ctx.openConnection !== 'function') return { kind: 'warn', text: `Browsing ${name}'s files in the file pane needs FilePilot 0.9.1 or later. Meanwhile: Open a shell.` };
+  try {
+    await ctx.openConnection({ title: `${name} · container`, options: { container: name, server: serverKey(ctx), serverName: ctx.connection.name }, path: path && path.startsWith('/') ? path : undefined });
+    return null;
+  } catch (err) {
+    return { kind: 'error', text: explain(err).text };
+  }
+}
+
+const READ_CHUNK = 2 * 1024 * 1024;
+const WRITE_CHUNK = 60 * 1024;
+/** One shell script for listing a folder in any container with sh (busybox or not): one line a file. */
+const LIST_SCRIPT =
+  'cd -- "$1" 2>/dev/null || { echo __FP_NODIR__; exit 0; }; for f in .* *; do case "$f" in .|..) continue;; esac; [ -e "$f" ] || [ -L "$f" ] || continue; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; printf "%s|" "$t"; stat -c "%s|%Y|%A|%U|%G|%n" -- "$f" 2>/dev/null || echo "0|0|?|?|?|$f"; done';
+const STAT_SCRIPT =
+  'f=$1; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; elif [ -e "$f" ]; then t=f; else echo __FP_NONE__; exit 0; fi; printf "%s|" "$t"; stat -c "%s|%Y|%A|%U|%G|%n" -- "$f"';
+
+/** What went wrong in a container, in words. */
+function containerError(name, err) {
+  const text = String((err && err.message) || err).replace(/^Command failed:\s*/, '');
+  if (/is not running|is paused/i.test(text)) return new Error(`${name} is not running: start it to see its files.`);
+  if (/No such container/i.test(text)) return new Error(`There is no container ${name} anymore.`);
+  if (/executable file not found|no such file or directory: unknown|"sh"/i.test(text) && /exec/i.test(text)) return new Error(`${name} has no shell (sh) inside, so FilePilot can't reach its files. Its folders on the server can still be opened.`);
+  return new Error(explain(text).text);
+}
+
+/** A path in the container, checked: absolute, no NUL. */
+function cpath(p) {
+  const s = String(p || '/');
+  if (!s.startsWith('/') || s.includes('\0') || s.includes('\n')) throw new Error(`Not a path in the container: ${s}`);
+  return s;
+}
+
+FilePilotAPI.registerProtocol('docker-container', {
+  async open(config, conn) {
+    const o = (config && config.options) || {};
+    const name = checkName(o.container);
+    const run = { ssh: (c) => conn.ssh(c), connection: { id: o.server || null, name: o.serverName || 'server', production: false } };
+    // Docker in the container: as root, so every file can be read and changed (as on the server with sudo).
+    const inC = (script, args) => (d) => `${d} exec -u 0 ${sh(name)} sh -c ${sh(script)} sh ${args.map(sh).join(' ')}`;
+    const exec = async (script, args) => {
+      try {
+        return String(await docker(run, inC(script, args)));
+      } catch (err) {
+        throw containerError(name, err);
+      }
+    };
+    // What survives the container being made again: its volumes and server folders.
+    let kept = [];
+    try {
+      const i = (jsonValue(await docker(run, `inspect ${sh(name)}`)) || [])[0];
+      if (!i) throw new Error(`There is no container ${name}`);
+      if (!(i.State && i.State.Running)) throw new Error(`${name} is not running: start it to see its files.`);
+      kept = mountsOf([i]).map((m) => (m.type === 'volume' ? `${m.destination} (the volume ${m.name})` : m.type === 'bind' ? `${m.destination} (${m.source} on the server)` : m.destination));
+    } catch (err) {
+      throw containerError(name, err);
+    }
+    const list = (a) => (a.length < 3 ? a.join(' and ') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+    return {
+      capabilities: { can_resume: false, can_append: false, can_random_write: false, atomic_upload: true, can_presign: false, can_rename: true, can_chmod: false, can_symlink: false, can_set_modified: false, can_server_side_copy: false, max_parallel: 2 },
+      banner: {
+        text: `You are inside the running container ${name}. Changes apply at once. ${kept.length ? `Only ${list(kept)} ${kept.length === 1 ? 'is' : 'are'} kept when the container is made again;` : 'Nothing here is kept when the container is made again:'} other changes belong in its image or compose.yaml.`,
+        tone: 'warn',
+        actions: [{ id: 'restart', label: `Restart ${name}`, confirm: `Restart ${name}? It stops and starts again, e.g. to read a changed configuration.` }],
+      },
+      async listDir(path) {
+        const dir = cpath(path);
+        const out = await exec(LIST_SCRIPT, [dir]);
+        if (out.includes('__FP_NODIR__')) throw new Error(`No folder ${dir} in ${name}`);
+        return parseEntries(out, dir);
+      },
+      async stat(path) {
+        const p = cpath(path);
+        const out = await exec(STAT_SCRIPT, [p]);
+        if (out.includes('__FP_NONE__')) throw new Error(`Not found: ${p}`);
+        const f = (out.split(/\r?\n/).find((l) => /^[dlf]\|/.test(l)) || '').split('|');
+        if (f.length < 7) throw new Error(`Could not read ${p}`);
+        return { name: p === '/' ? '/' : p.split('/').filter(Boolean).pop(), path: p, entry_type: f[0] === 'd' ? 'directory' : f[0] === 'l' ? 'symlink' : 'file', size: f[0] === 'd' ? null : Number(f[1]), modified: Number(f[2]) ? new Date(Number(f[2]) * 1000).toISOString() : null, permissions: f[3].length === 10 ? f[3].slice(1) : f[3], owner: f[4], group: f[5] };
+      },
+      async readFile(path, offset, onChunk, onEnd, onError) {
+        try {
+          const p = cpath(path);
+          let at = Number(offset) || 0;
+          for (;;) {
+            // Through a file on the server: a failure is the command's (not mixed into the data).
+            const out = await docker(run, (d) => `f=$(mktemp) || exit 1; ${inC('[ -f "$1" ] || { echo "No file $1" >&2; exit 1; }; tail -c +"$2" -- "$1" | head -c "$3"', [p, String(at + 1), String(READ_CHUNK)])(d)} > "$f"; r=$?; [ $r -eq 0 ] && base64 < "$f" | tr -d '\\n'; rm -f "$f"; exit $r`).catch((err) => {
+              throw containerError(name, err);
+            });
+            const bytes = fromB64(String(out).trim());
+            if (bytes.length) await onChunk(bytes);
+            at += bytes.length;
+            if (bytes.length < READ_CHUNK) break;
+          }
+          onEnd();
+        } catch (err) {
+          onError(err);
+        }
+      },
+      async writeFileStart(path, offset) {
+        const p = cpath(path);
+        if (Number(offset)) throw new Error('A container file is written whole');
+        // Kept in a file of its own on the server until the end, then put in place (its owner and rights stay).
+        const tmp = String(await conn.ssh('umask 077; mktemp')).trim();
+        if (!/^\/[\w./-]+$/.test(tmp)) throw new Error('Could not make a temporary file on the server');
+        return {
+          async writeChunk(data) {
+            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+            for (let i = 0; i < bytes.length; i += WRITE_CHUNK) await conn.ssh(`printf %s ${sh(bytesB64(bytes.subarray(i, i + WRITE_CHUNK)))} | base64 -d >> ${sh(tmp)}`);
+          },
+          async writeEnd() {
+            await docker(run, (d) => `${d} exec -i -u 0 ${sh(name)} sh -c 'cat > "$1"' sh ${sh(p)} < ${sh(tmp)}; r=$?; rm -f ${sh(tmp)}; exit $r`).catch((err) => {
+              conn.ssh(`rm -f ${sh(tmp)}`).catch(() => {});
+              throw containerError(name, err);
+            });
+          },
+        };
+      },
+      async mkdir(path, recursive) {
+        await exec(recursive ? 'mkdir -p -- "$1"' : 'mkdir -- "$1"', [cpath(path)]);
+      },
+      async rmdir(path, recursive) {
+        const p = cpath(path);
+        if (p.replace(/\/+$/, '') === '') throw new Error('The whole container is not removed');
+        await exec(recursive ? 'rm -rf -- "$1"' : 'rmdir -- "$1"', [p]);
+      },
+      async deleteFile(path) {
+        await exec('rm -f -- "$1"', [cpath(path)]);
+      },
+      async rename(from, to) {
+        await exec('mv -- "$1" "$2"', [cpath(from), cpath(to)]);
+      },
+      async onAction(id) {
+        if (id !== 'restart') return null;
+        await docker(run, `restart ${sh(name)}`).catch((err) => {
+          throw containerError(name, err);
+        });
+        return `${name} restarted.`;
+      },
+    };
+  },
+});
+
+// ── plugins/docker/src/actions.js ─────────────────────────────────────────────
+
+// What the buttons do: container and project actions, and the tab's own.
 
 /** Container and project buttons, wherever they are. Returns what to say. */
 async function act(action, ctx) {
@@ -2011,11 +2259,10 @@ async function act(action, ctx) {
       await docker(ctx, (d) => `{ ${d} stop ${sh(name)} >/dev/null 2>&1 || true; } && ${d} rm ${sh(name)}`);
       return { kind: 'ok', text: `${name} removed.` };
     }
-    if (verb === 'shell' || verb === 'shell-at') {
-      const [name, at] = verb === 'shell' ? [checkName(arg), ''] : [null, arg];
-      const n = name || checkName(ctx.__container);
+    if (verb === 'shell') {
+      const n = checkName(arg);
       const sudo = useSudo.get(serverKey(ctx)) === true || (await FilePilotAPI.getSetting('sudo')) === 'always';
-      await ctx.terminal(`${sudo ? 'sudo ' : ''}docker exec -it ${at ? `-w ${sh(at)} ` : ''}${sh(n)} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`, { title: `${n} (shell)` });
+      await ctx.terminal(`${sudo ? 'sudo ' : ''}docker exec -it ${sh(n)} sh -c 'command -v bash >/dev/null && exec bash || exec sh'`, { title: `${n} (shell)` });
       return null;
     }
     if (verb === 'svc-restart') {
@@ -2052,30 +2299,6 @@ async function act(action, ctx) {
     return { kind: 'error', text: explain(err).text };
   }
 }
-
-/** Buttons of the tab that only change what it shows: no need to read the server again. */
-const LOOKS = /^(tab:|close:|open:|open-details:|open-project:|tool:|view:|seg:|follow$|level:|tail$|show-env:|hide-env:|collapse:|since$|run-(add|rm|envpath|envfile-x|reset|check|image|like)|yfile$|noop$|files:|folder:|vol-open:)/;
-
-FilePilotAPI.registerPanel('docker', {
-  title: 'Docker',
-  icon: 'Container',
-  render: renderTab,
-  async onAction(action, values, ctx) {
-    if (!ctx || !ctx.connection) return true;
-    const ws = wsOf(ctx);
-    ws.note = null;
-    ws.busy = true;
-    try {
-      return await tabAction(action, values, ctx, ws);
-    } catch (err) {
-      ws.note = { kind: 'error', text: explain(err).text };
-      return true;
-    } finally {
-      ws.busy = false;
-      ws.lastDraw = null;
-    }
-  },
-});
 
 async function tabAction(action, values, ctx, ws) {
   if (!LOOKS.test(action)) forget(ctx);
@@ -2154,7 +2377,6 @@ async function tabAction(action, values, ctx, ws) {
 
   // A container's tab.
   if (t && t.kind === 'container') {
-    ctx.__container = t.name;
     if (verb === 'view') {
       t.view = VIEWS.includes(arg) ? arg : 'log';
       return true;
@@ -2324,13 +2546,27 @@ async function tabAction(action, values, ctx, ws) {
   if (action === 'run-go') {
     const f = ws.run;
     const spec = runSpec(f);
-    const out = String(
-      await docker(ctx, (d) => {
-        const pull = `{ ${d} image inspect ${sh(spec.image)} >/dev/null 2>&1 || ${d} pull --quiet ${sh(spec.image)} >/dev/null; }`;
-        const run = spec.env ? `umask 077; f=$(mktemp) && printf %s ${sh(b64(spec.env))} | base64 -d > "$f" && ${d} run --env-file "$f" ${spec.args}; r=$?; rm -f "$f"; exit $r` : `${d} run ${spec.args}`;
-        return `${pull} && ${run}`;
-      }),
-    );
+    // The environment in a file only this user can read, written by a call of its own that ends at once: the
+    // values are on no command line while the image is pulled and the container starts (ps shows those).
+    let envFile = '';
+    if (spec.env) {
+      envFile = String(await ctx.ssh(`umask 077; f=$(mktemp) && printf %s ${sh(b64(spec.env))} | base64 -d > "$f" && echo "$f"`))
+        .trim()
+        .split(/\r?\n/)
+        .pop();
+      if (!/^\/[\w./-]+$/.test(envFile)) throw new Error('Could not make a temporary file on the server for the environment');
+    }
+    let out;
+    try {
+      out = String(
+        await docker(ctx, (d) => {
+          const pull = `{ ${d} image inspect ${sh(spec.image)} >/dev/null 2>&1 || ${d} pull --quiet ${sh(spec.image)} >/dev/null; }`;
+          return `${pull} && ${d} run${envFile ? ` --env-file ${sh(envFile)}` : ''} ${spec.args}`;
+        }),
+      );
+    } finally {
+      if (envFile) await ctx.ssh(`rm -f ${sh(envFile)}`).catch(() => {});
+    }
     const id = (out.trim().split(/\r?\n/).pop() || '').trim();
     let name = f.name;
     if (!name && /^[0-9a-f]{12,64}$/.test(id)) name = String(await docker(ctx, `inspect --format '{{.Name}}' ${id}`)).trim().replace(/^\//, '');
@@ -2394,7 +2630,9 @@ async function saveSettings(ctx, ws, t, values) {
   ws.note = { kind: 'ok', text: flags.length || newName !== insp.Name.replace(/^\//, '') ? `${t.name}: saved.` : 'Nothing was changed.' };
 }
 
-// ── Side panel ────────────────────────────────────────────────────────────
+// ── plugins/docker/src/side-panel.js ──────────────────────────────────────────
+
+// The Docker side panel: the containers of the server you are on.
 
 const sideNotes = new Map();
 
@@ -2534,8 +2772,9 @@ FilePilotAPI.registerPanel('containers', {
       if (said) sideNotes.set(k, said);
       return !!said;
     }
-    if (action !== 'refresh') forget(ctx);
-    else aboutKept.delete(k);
+    // Read again (and after any button): nothing kept is shown.
+    forget(ctx);
+    if (action === 'refresh') aboutKept.delete(k);
     if (action.startsWith('term:') || action !== 'refresh') {
       const said = action === 'refresh' ? null : await act(action, ctx);
       if (said) sideNotes.set(k, said);
@@ -2546,160 +2785,9 @@ FilePilotAPI.registerPanel('containers', {
   },
 });
 
-// ── A container's files, in FilePilot's file pane ─────────────────────────
+// ── plugins/docker/src/steps.js ───────────────────────────────────────────────
 
-/**
- * Open the files of a container ("name" or "name:/folder") in a file tab of FilePilot (0.9.1 and later):
- * a connection of this plugin's own, through the server, that lists and changes them with docker exec.
- * What it says when it can't, or null.
- */
-async function openFiles(ctx, arg) {
-  const at = arg.indexOf(':');
-  const name = checkName(at < 0 ? arg : arg.slice(0, at));
-  const path = at < 0 ? '' : arg.slice(at + 1);
-  if (typeof ctx.openConnection !== 'function') return { kind: 'warn', text: `Browsing ${name}'s files in the file pane needs FilePilot 0.9.1 or later. Meanwhile: Open a shell.` };
-  try {
-    await ctx.openConnection({ title: `${name} · container`, options: { container: name, server: serverKey(ctx), serverName: ctx.connection.name }, path: path && path.startsWith('/') ? path : undefined });
-    return null;
-  } catch (err) {
-    return { kind: 'error', text: explain(err).text };
-  }
-}
-
-const READ_CHUNK = 2 * 1024 * 1024;
-const WRITE_CHUNK = 60 * 1024;
-/** One shell script for listing a folder in any container with sh (busybox or not): one line a file. */
-const LIST_SCRIPT =
-  'cd -- "$1" 2>/dev/null || { echo __FP_NODIR__; exit 0; }; for f in .* *; do case "$f" in .|..) continue;; esac; [ -e "$f" ] || [ -L "$f" ] || continue; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; printf "%s|" "$t"; stat -c "%s|%Y|%A|%U|%G|%n" -- "$f" 2>/dev/null || echo "0|0|?|?|?|$f"; done';
-const STAT_SCRIPT =
-  'f=$1; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; elif [ -e "$f" ]; then t=f; else echo __FP_NONE__; exit 0; fi; printf "%s|" "$t"; stat -c "%s|%Y|%A|%U|%G|%n" -- "$f"';
-
-/** What went wrong in a container, in words. */
-function containerError(name, err) {
-  const text = String((err && err.message) || err).replace(/^Command failed:\s*/, '');
-  if (/is not running|is paused/i.test(text)) return new Error(`${name} is not running: start it to see its files.`);
-  if (/No such container/i.test(text)) return new Error(`There is no container ${name} anymore.`);
-  if (/executable file not found|no such file or directory: unknown|"sh"/i.test(text) && /exec/i.test(text)) return new Error(`${name} has no shell (sh) inside, so FilePilot can't reach its files. Its folders on the server can still be opened.`);
-  return new Error(explain(text).text);
-}
-
-/** A path in the container, checked: absolute, no NUL. */
-function cpath(p) {
-  const s = String(p || '/');
-  if (!s.startsWith('/') || s.includes('\0') || s.includes('\n')) throw new Error(`Not a path in the container: ${s}`);
-  return s;
-}
-
-FilePilotAPI.registerProtocol('docker-container', {
-  async open(config, conn) {
-    const o = (config && config.options) || {};
-    const name = checkName(o.container);
-    const run = { ssh: (c) => conn.ssh(c), connection: { id: o.server || null, name: o.serverName || 'server', production: false } };
-    // Docker in the container: as root, so every file can be read and changed (as on the server with sudo).
-    const inC = (script, args) => (d) => `${d} exec -u 0 ${sh(name)} sh -c ${sh(script)} sh ${args.map(sh).join(' ')}`;
-    const exec = async (script, args) => {
-      try {
-        return String(await docker(run, inC(script, args)));
-      } catch (err) {
-        throw containerError(name, err);
-      }
-    };
-    // What survives the container being made again: its volumes and server folders.
-    let kept = [];
-    try {
-      const i = (jsonValue(await docker(run, `inspect ${sh(name)}`)) || [])[0];
-      if (!i) throw new Error(`There is no container ${name}`);
-      if (!(i.State && i.State.Running)) throw new Error(`${name} is not running: start it to see its files.`);
-      kept = mountsOf([i]).map((m) => (m.type === 'volume' ? `${m.destination} (the volume ${m.name})` : m.type === 'bind' ? `${m.destination} (${m.source} on the server)` : m.destination));
-    } catch (err) {
-      throw containerError(name, err);
-    }
-    const list = (a) => (a.length < 3 ? a.join(' and ') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
-    return {
-      capabilities: { can_resume: false, can_append: false, can_random_write: false, atomic_upload: true, can_presign: false, can_rename: true, can_chmod: false, can_symlink: false, can_set_modified: false, can_server_side_copy: false, max_parallel: 2 },
-      banner: {
-        text: `You are inside the running container ${name}. Changes apply at once. ${kept.length ? `Only ${list(kept)} ${kept.length === 1 ? 'is' : 'are'} kept when the container is made again;` : 'Nothing here is kept when the container is made again:'} other changes belong in its image or compose.yaml.`,
-        tone: 'warn',
-        actions: [{ id: 'restart', label: `Restart ${name}`, confirm: `Restart ${name}? It stops and starts again, e.g. to read a changed configuration.` }],
-      },
-      async listDir(path) {
-        const dir = cpath(path);
-        const out = await exec(LIST_SCRIPT, [dir]);
-        if (out.includes('__FP_NODIR__')) throw new Error(`No folder ${dir} in ${name}`);
-        return parseEntries(out, dir);
-      },
-      async stat(path) {
-        const p = cpath(path);
-        const out = await exec(STAT_SCRIPT, [p]);
-        if (out.includes('__FP_NONE__')) throw new Error(`Not found: ${p}`);
-        const f = (out.split(/\r?\n/).find((l) => /^[dlf]\|/.test(l)) || '').split('|');
-        if (f.length < 7) throw new Error(`Could not read ${p}`);
-        return { name: p === '/' ? '/' : p.split('/').filter(Boolean).pop(), path: p, entry_type: f[0] === 'd' ? 'directory' : f[0] === 'l' ? 'symlink' : 'file', size: f[0] === 'd' ? null : Number(f[1]), modified: Number(f[2]) ? new Date(Number(f[2]) * 1000).toISOString() : null, permissions: f[3].length === 10 ? f[3].slice(1) : f[3], owner: f[4], group: f[5] };
-      },
-      async readFile(path, offset, onChunk, onEnd, onError) {
-        try {
-          const p = cpath(path);
-          let at = Number(offset) || 0;
-          for (;;) {
-            // Through a file on the server: a failure is the command's (not mixed into the data).
-            const out = await docker(run, (d) => `f=$(mktemp) || exit 1; ${inC('[ -f "$1" ] || { echo "No file $1" >&2; exit 1; }; tail -c +"$2" -- "$1" | head -c "$3"', [p, String(at + 1), String(READ_CHUNK)])(d)} > "$f"; r=$?; [ $r -eq 0 ] && base64 < "$f" | tr -d '\\n'; rm -f "$f"; exit $r`).catch((err) => {
-              throw containerError(name, err);
-            });
-            const bytes = fromB64(String(out).trim());
-            if (bytes.length) await onChunk(bytes);
-            at += bytes.length;
-            if (bytes.length < READ_CHUNK) break;
-          }
-          onEnd();
-        } catch (err) {
-          onError(err);
-        }
-      },
-      async writeFileStart(path, offset) {
-        const p = cpath(path);
-        if (Number(offset)) throw new Error('A container file is written whole');
-        // Kept in a file of its own on the server until the end, then put in place (its owner and rights stay).
-        const tmp = String(await conn.ssh('umask 077; mktemp')).trim();
-        if (!/^\/[\w./-]+$/.test(tmp)) throw new Error('Could not make a temporary file on the server');
-        return {
-          async writeChunk(data) {
-            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-            for (let i = 0; i < bytes.length; i += WRITE_CHUNK) await conn.ssh(`printf %s ${sh(bytesB64(bytes.subarray(i, i + WRITE_CHUNK)))} | base64 -d >> ${sh(tmp)}`);
-          },
-          async writeEnd() {
-            await docker(run, (d) => `${d} exec -i -u 0 ${sh(name)} sh -c 'cat > "$1"' sh ${sh(p)} < ${sh(tmp)}; r=$?; rm -f ${sh(tmp)}; exit $r`).catch((err) => {
-              conn.ssh(`rm -f ${sh(tmp)}`).catch(() => {});
-              throw containerError(name, err);
-            });
-          },
-        };
-      },
-      async mkdir(path, recursive) {
-        await exec(recursive ? 'mkdir -p -- "$1"' : 'mkdir -- "$1"', [cpath(path)]);
-      },
-      async rmdir(path, recursive) {
-        const p = cpath(path);
-        if (p.replace(/\/+$/, '') === '') throw new Error('The whole container is not removed');
-        await exec(recursive ? 'rm -rf -- "$1"' : 'rmdir -- "$1"', [p]);
-      },
-      async deleteFile(path) {
-        await exec('rm -f -- "$1"', [cpath(path)]);
-      },
-      async rename(from, to) {
-        await exec('mv -- "$1" "$2"', [cpath(from), cpath(to)]);
-      },
-      async onAction(id) {
-        if (id !== 'restart') return null;
-        await docker(run, `restart ${sh(name)}`).catch((err) => {
-          throw containerError(name, err);
-        });
-        return `${name} restarted.`;
-      },
-    };
-  },
-});
-
-// ── Workflow steps ────────────────────────────────────────────────────────
+// Workflow steps.
 
 /** The step's ctx for docker(): its SSH calls, keyed by the chosen server (sudo or not). */
 function serverOf(params, ctx) {
@@ -2765,6 +2853,30 @@ FilePilotAPI.registerStep('prune', async (params, ctx) => {
   });
   const freed = String(out).match(/Total reclaimed space:\s*(.+)/i);
   return { message: `Cleaned up on ${params.server}${freed ? `: ${freed[1].trim()} freed` : ''}`, values: { dockerFreed: freed ? freed[1].trim() : '0B' } };
+});
+
+// ── plugins/docker/src/main.js ────────────────────────────────────────────────
+
+// Containers for Docker: the containers, Compose projects, images, volumes
+// and networks of the SSH server you are on. The Docker side panel is the
+// list of a server's containers (search, filters, Compose groups, memory,
+// tools); a tab per server shows an overview, a container (its log, details,
+// environment, processes, health checks), a Compose project (its services,
+// their log, its compose.yaml), images with volumes, networks and clean-up,
+// Run a container, and what happened. A container's own files open in
+// FilePilot's file pane (a docker-container connection). Everything runs over
+// SSH with the docker command. Workflow blocks restart, update and run commands.
+
+FilePilotAPI.registerSetting('sudo', {
+  label: 'Run docker with sudo',
+  type: 'select',
+  default: 'auto',
+  options: [
+    { value: 'auto', label: 'When needed (if sudo needs no password)' },
+    { value: 'never', label: 'Never' },
+    { value: 'always', label: 'Always' },
+  ],
+  help: 'Users in the docker group need no sudo. "When needed" tries sudo -n only when docker says permission denied.',
 });
 
 if (typeof module !== 'undefined')
